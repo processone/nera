@@ -268,9 +268,13 @@ impl LaterUses {
                     self.expr(part, live);
                 }
             }
-            ast::Expr::Remote(left, right, _)
-            | ast::Expr::Send(left, right, _)
-            | ast::Expr::BinOp(_, left, right, _) => {
+            ast::Expr::BinOp(..) => {
+                let operands: Vec<_> = expr.binop_operands().collect();
+                for operand in operands.into_iter().rev() {
+                    self.expr(operand, live);
+                }
+            }
+            ast::Expr::Remote(left, right, _) | ast::Expr::Send(left, right, _) => {
                 self.expr(right, live);
                 self.expr(left, live);
             }
@@ -472,9 +476,12 @@ impl LaterUses {
                     self.pattern_in(pattern, live, fresh.as_deref_mut());
                 }
             }
-            ast::Pattern::Cons(left, right, _)
-            | ast::Pattern::Match(left, right, _)
-            | ast::Pattern::Concat(left, right, _) => {
+            ast::Pattern::Cons(..) => {
+                for part in pattern.list_parts() {
+                    self.pattern_in(part, live, fresh.as_deref_mut());
+                }
+            }
+            ast::Pattern::Match(left, right, _) | ast::Pattern::Concat(left, right, _) => {
                 self.pattern_in(left, live, fresh.as_deref_mut());
                 self.pattern_in(right, live, fresh);
             }

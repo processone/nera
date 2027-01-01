@@ -148,11 +148,21 @@ fn collect_bindings(expr: &ast::Expr, scope: &mut HashSet<AtomId>, paths: Paths)
                 collect_bindings(e, scope, paths);
             }
         }
-        ast::Expr::BinOp(ast::BinOp::Andalso | ast::BinOp::Orelse, lhs, rhs, _) => {
-            collect_bindings(lhs, scope, paths);
-            // The right operand may not run, even on successful completion.
-            if paths == Paths::Any {
-                collect_bindings(rhs, scope, paths);
+        ast::Expr::BinOp(..) => {
+            let mut pending = vec![expr];
+            while let Some(expr) = pending.pop() {
+                match expr {
+                    ast::Expr::BinOp(ast::BinOp::Andalso | ast::BinOp::Orelse, lhs, _, _)
+                        if paths != Paths::Any =>
+                    {
+                        // The right operand may not run, even on successful completion.
+                        pending.push(lhs);
+                    }
+                    ast::Expr::BinOp(_, lhs, rhs, _) => {
+                        pending.extend([rhs.as_ref(), lhs.as_ref()])
+                    }
+                    operand => collect_bindings(operand, scope, paths),
+                }
             }
         }
         ast::Expr::Catch(expr, _) => {
@@ -166,7 +176,7 @@ fn collect_bindings(expr: &ast::Expr, scope: &mut HashSet<AtomId>, paths: Paths)
                 collect_bindings(part, scope, paths);
             }
         }
-        ast::Expr::Remote(h, t, _) | ast::Expr::Send(h, t, _) | ast::Expr::BinOp(_, h, t, _) => {
+        ast::Expr::Remote(h, t, _) | ast::Expr::Send(h, t, _) => {
             collect_bindings(h, scope, paths);
             collect_bindings(t, scope, paths);
         }
@@ -686,18 +696,33 @@ fn check_unbound_in_expr(
                 check_unbound_in_expr(e, scope, context, atom_names, diagnostics);
             }
         }
-        ast::Expr::BinOp(ast::BinOp::Andalso | ast::BinOp::Orelse, lhs, rhs, _) => {
-            check_unbound_in_expr(lhs, scope, context, atom_names, diagnostics);
-            let mut input_scope = scope.clone();
-            collect_exported_bindings(lhs, &mut input_scope);
-            check_unbound_in_expr(rhs, &input_scope, context, atom_names, diagnostics);
+        ast::Expr::BinOp(..) => {
+            use std::{borrow::Cow, rc::Rc};
+            let mut pending = vec![(expr, Rc::new(Cow::Borrowed(scope)))];
+            while let Some((expr, scope)) = pending.pop() {
+                match expr {
+                    ast::Expr::BinOp(ast::BinOp::Andalso | ast::BinOp::Orelse, lhs, rhs, _) => {
+                        let mut input_scope = (**scope).clone();
+                        collect_exported_bindings(lhs, &mut input_scope);
+                        pending.push((rhs, Rc::new(Cow::Owned(input_scope))));
+                        pending.push((lhs, scope));
+                    }
+                    ast::Expr::BinOp(_, lhs, rhs, _) => {
+                        pending.push((rhs, scope.clone()));
+                        pending.push((lhs, scope));
+                    }
+                    operand => {
+                        check_unbound_in_expr(operand, &scope, context, atom_names, diagnostics)
+                    }
+                }
+            }
         }
         ast::Expr::Cons(..) => {
             for part in expr.list_parts() {
                 check_unbound_in_expr(part, scope, context, atom_names, diagnostics);
             }
         }
-        ast::Expr::Remote(h, t, _) | ast::Expr::Send(h, t, _) | ast::Expr::BinOp(_, h, t, _) => {
+        ast::Expr::Remote(h, t, _) | ast::Expr::Send(h, t, _) => {
             check_unbound_in_expr(h, scope, context, atom_names, diagnostics);
             check_unbound_in_expr(t, scope, context, atom_names, diagnostics);
         }
@@ -843,9 +868,10 @@ fn check_unbound_in_pattern_exprs(
                 check_unbound_in_pattern_exprs(p, scope, context, atom_names, diagnostics);
             }
         }
-        ast::Pattern::Cons(h, t, _) => {
-            check_unbound_in_pattern_exprs(h, scope, context, atom_names, diagnostics);
-            check_unbound_in_pattern_exprs(t, scope, context, atom_names, diagnostics);
+        ast::Pattern::Cons(..) => {
+            for part in pat.list_parts() {
+                check_unbound_in_pattern_exprs(part, scope, context, atom_names, diagnostics);
+            }
         }
         ast::Pattern::Match(p1, p2, _) => {
             check_unbound_in_pattern_exprs(p1, scope, context, atom_names, diagnostics);

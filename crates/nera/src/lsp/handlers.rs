@@ -3419,7 +3419,12 @@ pub(crate) fn collect_expr_folds(
         Expr::UnaryOp(_, e, _) | Expr::Throw(e, _) | Expr::Catch(e, _) => {
             collect_expr_folds(e, sm, ranges);
         }
-        Expr::BinOp(_, lhs, rhs, _) | Expr::Send(lhs, rhs, _) => {
+        Expr::BinOp(..) => {
+            for part in expr.binop_operands() {
+                collect_expr_folds(part, sm, ranges);
+            }
+        }
+        Expr::Send(lhs, rhs, _) => {
             collect_expr_folds(lhs, sm, ranges);
             collect_expr_folds(rhs, sm, ranges);
         }

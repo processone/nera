@@ -427,9 +427,9 @@ fn find_in_expr(
         ast::Expr::Remote(head, tail, _) => {
             find_in_expr(head, atoms, tm, tf, ta).or_else(|| find_in_expr(tail, atoms, tm, tf, ta))
         }
-        ast::Expr::BinOp(_, lhs, rhs, _) => {
-            find_in_expr(lhs, atoms, tm, tf, ta).or_else(|| find_in_expr(rhs, atoms, tm, tf, ta))
-        }
+        ast::Expr::BinOp(..) => expr
+            .binop_operands()
+            .find_map(|part| find_in_expr(part, atoms, tm, tf, ta)),
         ast::Expr::UnaryOp(_, operand, _) => find_in_expr(operand, atoms, tm, tf, ta),
         ast::Expr::Match(_, rhs, _) => find_in_expr(rhs, atoms, tm, tf, ta),
         ast::Expr::Case(scrutinee, clauses, _) => find_in_expr(scrutinee, atoms, tm, tf, ta)

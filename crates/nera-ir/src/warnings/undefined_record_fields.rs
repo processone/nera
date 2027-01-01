@@ -227,7 +227,12 @@ fn check_expr(
                 check_expr(part, record_defs, atom_names, diagnostics);
             }
         }
-        ast::Expr::Remote(h, t, _) | ast::Expr::Send(h, t, _) | ast::Expr::BinOp(_, h, t, _) => {
+        ast::Expr::BinOp(..) => {
+            for part in expr.binop_operands() {
+                check_expr(part, record_defs, atom_names, diagnostics);
+            }
+        }
+        ast::Expr::Remote(h, t, _) | ast::Expr::Send(h, t, _) => {
             check_expr(h, record_defs, atom_names, diagnostics);
             check_expr(t, record_defs, atom_names, diagnostics);
         }
@@ -429,9 +434,10 @@ fn check_pattern(
                 check_pattern(p, record_defs, atom_names, diagnostics);
             }
         }
-        ast::Pattern::Cons(h, t, _) => {
-            check_pattern(h, record_defs, atom_names, diagnostics);
-            check_pattern(t, record_defs, atom_names, diagnostics);
+        ast::Pattern::Cons(..) => {
+            for part in pat.list_parts() {
+                check_pattern(part, record_defs, atom_names, diagnostics);
+            }
         }
         ast::Pattern::Match(p1, p2, _) => {
             check_pattern(p1, record_defs, atom_names, diagnostics);

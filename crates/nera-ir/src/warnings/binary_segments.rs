@@ -163,9 +163,10 @@ fn check_pattern(pat: &ast::Pattern, diagnostics: &mut Vec<Diagnostic>) {
                 check_pattern(p, diagnostics);
             }
         }
-        ast::Pattern::Cons(hd, tl, _) => {
-            check_pattern(hd, diagnostics);
-            check_pattern(tl, diagnostics);
+        ast::Pattern::Cons(..) => {
+            for part in pat.list_parts() {
+                check_pattern(part, diagnostics);
+            }
         }
         ast::Pattern::Match(lhs, rhs, _) => {
             check_pattern(lhs, diagnostics);
@@ -303,9 +304,10 @@ fn check_expr(expr: &ast::Expr, diagnostics: &mut Vec<Diagnostic>) {
             check_expr(hd, diagnostics);
             check_expr(tl, diagnostics);
         }
-        ast::Expr::BinOp(_, lhs, rhs, _) => {
-            check_expr(lhs, diagnostics);
-            check_expr(rhs, diagnostics);
+        ast::Expr::BinOp(..) => {
+            for part in expr.binop_operands() {
+                check_expr(part, diagnostics);
+            }
         }
         ast::Expr::UnaryOp(_, operand, _) => {
             check_expr(operand, diagnostics);

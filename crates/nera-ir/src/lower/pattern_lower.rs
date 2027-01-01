@@ -143,14 +143,18 @@ impl IrBuilder {
                     self.pre_bind_pattern_vars(elem, elem_var, binary_bind_only);
                 }
             }
-            ast::Pattern::Cons(head, tail, _) => {
-                let head_var = self.fresh_var();
-                self.emit(Instruction::ListHead(head_var, val));
-                self.pre_bind_pattern_vars(head, head_var, binary_bind_only);
-
-                let tail_var = self.fresh_var();
-                self.emit(Instruction::ListTail(tail_var, val));
-                self.pre_bind_pattern_vars(tail, tail_var, binary_bind_only);
+            ast::Pattern::Cons(..) => {
+                let mut value = val;
+                let mut rest = pattern;
+                while let ast::Pattern::Cons(head, tail, _) = rest {
+                    let head_var = self.fresh_var();
+                    self.emit(Instruction::ListHead(head_var, value));
+                    self.pre_bind_pattern_vars(head, head_var, binary_bind_only);
+                    let tail_var = self.fresh_var();
+                    self.emit(Instruction::ListTail(tail_var, value));
+                    (rest, value) = (tail, tail_var);
+                }
+                self.pre_bind_pattern_vars(rest, value, binary_bind_only);
             }
             ast::Pattern::Match(p1, p2, _) => {
                 self.pre_bind_pattern_vars(p1, val, binary_bind_only);
@@ -546,14 +550,18 @@ impl IrBuilder {
                 }
                 Ok(())
             }
-            ast::Pattern::Cons(head, tail, _) => {
-                let head_var = self.fresh_var();
-                self.emit(Instruction::ListHead(head_var, val));
-                self.bind_pattern(head, head_var)?;
-
-                let tail_var = self.fresh_var();
-                self.emit(Instruction::ListTail(tail_var, val));
-                self.bind_pattern(tail, tail_var)?;
+            ast::Pattern::Cons(..) => {
+                let mut value = val;
+                let mut rest = pattern;
+                while let ast::Pattern::Cons(head, tail, _) = rest {
+                    let head_var = self.fresh_var();
+                    self.emit(Instruction::ListHead(head_var, value));
+                    self.bind_pattern(head, head_var)?;
+                    let tail_var = self.fresh_var();
+                    self.emit(Instruction::ListTail(tail_var, value));
+                    (rest, value) = (tail, tail_var);
+                }
+                self.bind_pattern(rest, value)?;
                 Ok(())
             }
             ast::Pattern::Match(p1, p2, _) => {
@@ -634,7 +642,6 @@ impl IrBuilder {
 
                 ast::Pattern::Tuple(tuple_elems, *span)
             }
-            // Recursively desugar patterns that contain sub-patterns
             ast::Pattern::Tuple(elems, span) => {
                 let desugared = elems
                     .iter()
@@ -642,11 +649,18 @@ impl IrBuilder {
                     .collect::<Result<Vec<_>, _>>()?;
                 ast::Pattern::Tuple(desugared, *span)
             }
-            ast::Pattern::Cons(head, tail, span) => ast::Pattern::Cons(
-                Box::new(self.desugar_pattern(head)?),
-                Box::new(self.desugar_pattern(tail)?),
-                *span,
-            ),
+            ast::Pattern::Cons(..) => {
+                let mut cells = Vec::new();
+                let mut rest = pat;
+                while let ast::Pattern::Cons(head, tail, span) = rest {
+                    cells.push((self.desugar_pattern(head)?, *span));
+                    rest = tail;
+                }
+                let tail = self.desugar_pattern(rest)?;
+                cells.into_iter().rev().fold(tail, |tail, (head, span)| {
+                    ast::Pattern::Cons(head.into(), tail.into(), span)
+                })
+            }
             ast::Pattern::Match(p1, p2, span) => ast::Pattern::Match(
                 Box::new(self.desugar_pattern(p1)?),
                 Box::new(self.desugar_pattern(p2)?),
@@ -690,7 +704,7 @@ impl IrBuilder {
                     }
                 }
                 for (head, span) in cells.into_iter().rev() {
-                    result = ast::Pattern::Cons(Box::new(head.clone()), Box::new(result), span);
+                    result = ast::Pattern::Cons(head.clone().into(), result.into(), span);
                 }
                 result
             }

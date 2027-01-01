@@ -228,9 +228,12 @@ fn walk(expr: &ast::Expr, is_tail: bool, ctx: &Ctx, w: &mut Vec<Diagnostic>) {
                 walk(part, false, ctx, w);
             }
         }
-        ast::Expr::Remote(h, t, _)
-        | ast::Expr::Send(h, t, _)
-        | ast::Expr::BinOp(_, h, t, _) => {
+        ast::Expr::BinOp(..) => {
+            for part in expr.binop_operands() {
+                walk(part, false, ctx, w);
+            }
+        }
+        ast::Expr::Remote(h, t, _) | ast::Expr::Send(h, t, _) => {
             walk(h, false, ctx, w);
             walk(t, false, ctx, w);
         }
@@ -371,7 +374,10 @@ fn expr_has_self_call(expr: &ast::Expr, self_name: AtomId, self_arity: u32) -> b
         ast::Expr::Cons(..) => expr
             .list_parts()
             .any(|part| expr_has_self_call(part, self_name, self_arity)),
-        ast::Expr::Remote(h, t, _) | ast::Expr::Send(h, t, _) | ast::Expr::BinOp(_, h, t, _) => {
+        ast::Expr::BinOp(..) => expr
+            .binop_operands()
+            .any(|part| expr_has_self_call(part, self_name, self_arity)),
+        ast::Expr::Remote(h, t, _) | ast::Expr::Send(h, t, _) => {
             expr_has_self_call(h, self_name, self_arity)
                 || expr_has_self_call(t, self_name, self_arity)
         }

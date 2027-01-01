@@ -120,7 +120,12 @@ fn collect_record_refs_in_expr(expr: &ast::Expr, used: &mut HashSet<AtomId>) {
                 collect_record_refs_in_expr(part, used);
             }
         }
-        ast::Expr::Remote(h, t, _) | ast::Expr::Send(h, t, _) | ast::Expr::BinOp(_, h, t, _) => {
+        ast::Expr::BinOp(..) => {
+            for part in expr.binop_operands() {
+                collect_record_refs_in_expr(part, used);
+            }
+        }
+        ast::Expr::Remote(h, t, _) | ast::Expr::Send(h, t, _) => {
             collect_record_refs_in_expr(h, used);
             collect_record_refs_in_expr(t, used);
         }
@@ -306,9 +311,10 @@ fn collect_record_refs_in_pattern(pat: &ast::Pattern, used: &mut HashSet<AtomId>
                 collect_record_refs_in_pattern(p, used);
             }
         }
-        ast::Pattern::Cons(h, t, _) => {
-            collect_record_refs_in_pattern(h, used);
-            collect_record_refs_in_pattern(t, used);
+        ast::Pattern::Cons(..) => {
+            for part in pat.list_parts() {
+                collect_record_refs_in_pattern(part, used);
+            }
         }
         ast::Pattern::Match(p1, p2, _) => {
             collect_record_refs_in_pattern(p1, used);

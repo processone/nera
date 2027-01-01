@@ -54,7 +54,7 @@ pub(crate) fn add_module_info(
         .into_iter()
         .rev()
         .fold(Expr::Nil(span), |tail, head| {
-            Expr::Cons(Box::new(head), Box::new(tail), span)
+            Expr::Cons(head.into(), tail.into(), span)
         });
     let clause = |pattern, value| FunctionClause {
         name_span: span,

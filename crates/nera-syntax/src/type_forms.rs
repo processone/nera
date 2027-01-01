@@ -237,7 +237,7 @@ impl<'a, 'tokens, 'source> Forms<'a, 'tokens, 'source> {
             .into_iter()
             .rev()
             .fold(Expr::Nil(self.span), |tail, head| {
-                Expr::Cons(Box::new(head), Box::new(tail), self.span)
+                Expr::Cons(head.into(), tail.into(), self.span)
             })
     }
 

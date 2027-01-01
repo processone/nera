@@ -253,9 +253,18 @@ fn collect_pattern(
                 collect_pattern(p, tokens, source, scope, new_bindings, deprecated, is_bif);
             }
         }
-        ast::Pattern::Cons(h, t, _) => {
-            collect_pattern(h, tokens, source, scope, new_bindings, deprecated, is_bif);
-            collect_pattern(t, tokens, source, scope, new_bindings, deprecated, is_bif);
+        ast::Pattern::Cons(..) => {
+            for part in pat.list_parts() {
+                collect_pattern(
+                    part,
+                    tokens,
+                    source,
+                    scope,
+                    new_bindings,
+                    deprecated,
+                    is_bif,
+                );
+            }
         }
         ast::Pattern::Match(p1, p2, _) => {
             collect_pattern(p1, tokens, source, scope, new_bindings, deprecated, is_bif);
@@ -643,9 +652,10 @@ fn collect_expr(
             collect_expr(t, tokens, source, scope, deprecated, is_bif);
         }
 
-        ast::Expr::BinOp(_, lhs, rhs, _) => {
-            collect_expr(lhs, tokens, source, scope, deprecated, is_bif);
-            collect_expr(rhs, tokens, source, scope, deprecated, is_bif);
+        ast::Expr::BinOp(..) => {
+            for part in expr.binop_operands() {
+                collect_expr(part, tokens, source, scope, deprecated, is_bif);
+            }
         }
 
         ast::Expr::UnaryOp(_, operand, _) => {

@@ -329,8 +329,9 @@ fn find_var_in_pattern(var_name: &str, pat: &ast::Pattern, source: &str) -> Opti
             }
             None
         }
-        ast::Pattern::Cons(head, tail, _) => find_var_in_pattern(var_name, head, source)
-            .or_else(|| find_var_in_pattern(var_name, tail, source)),
+        ast::Pattern::Cons(..) => pat
+            .list_parts()
+            .find_map(|part| find_var_in_pattern(var_name, part, source)),
         ast::Pattern::Record { fields, .. } => {
             for f in fields {
                 if let Some(ty) = find_var_in_pattern(var_name, &f.pattern, source) {

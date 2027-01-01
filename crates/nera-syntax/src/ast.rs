@@ -122,8 +122,11 @@ pub enum Guard {
     Disjunction(Vec<Guard>),
 }
 
+mod link;
+pub use link::AstLink;
+
 /// Pattern nodes used in function heads, case clauses, and match expressions.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub enum Pattern {
     /// The wildcard pattern `_`.
     Wildcard(Span),
@@ -143,7 +146,7 @@ pub enum Pattern {
     /// A tuple pattern, e.g. `{ok, X}`.
     Tuple(Vec<Pattern>, Span),
     /// A cons cell pattern, e.g. `[H|T]`.
-    Cons(Box<Pattern>, Box<Pattern>, Span),
+    Cons(AstLink<Pattern>, AstLink<Pattern>, Span),
     /// The empty list `[]`.
     Nil(Span),
     /// An alias / match pattern, e.g. `X = {ok, V}`.
@@ -177,6 +180,61 @@ impl Pattern {
             _ => None,
         }
     }
+
+    /// A list's heads in order, followed by its final tail.
+    pub fn list_parts(&self) -> impl Iterator<Item = &Pattern> {
+        let mut rest = Some(self);
+        std::iter::from_fn(move || match rest.take()? {
+            Self::Cons(head, tail, _) => {
+                rest = Some(tail);
+                Some(head.as_ref())
+            }
+            tail => Some(tail),
+        })
+    }
+}
+
+impl Clone for Pattern {
+    fn clone(&self) -> Self {
+        match self {
+            Self::Cons(..) => clone_list(
+                self,
+                |pat| match pat {
+                    Self::Cons(head, tail, span) => Some((head, tail, *span)),
+                    _ => None,
+                },
+                Self::Cons,
+            ),
+            Self::Wildcard(span) => Self::Wildcard(*span),
+            Self::Variable(value, span) => Self::Variable(*value, *span),
+            Self::Integer(value, span) => Self::Integer(*value, *span),
+            Self::Char(literal, span) => Self::Char(literal.clone(), *span),
+            Self::BigInteger(value, span) => Self::BigInteger(value.clone(), *span),
+            Self::Float(value, span) => Self::Float(*value, *span),
+            Self::Atom(value, span) => Self::Atom(*value, *span),
+            Self::String(value, span) => Self::String(value.clone(), *span),
+            Self::Tuple(elements, span) => Self::Tuple(elements.clone(), *span),
+            Self::Nil(span) => Self::Nil(*span),
+            Self::Match(lhs, rhs, span) => Self::Match(lhs.clone(), rhs.clone(), *span),
+            Self::Binary(segments, span) => Self::Binary(segments.clone(), *span),
+            Self::Map(fields, span) => Self::Map(fields.clone(), *span),
+            Self::Record {
+                record_name,
+                fields,
+                span,
+            } => Self::Record {
+                record_name: *record_name,
+                fields: fields.clone(),
+                span: *span,
+            },
+            Self::Concat(lhs, rhs, span) => Self::Concat(lhs.clone(), rhs.clone(), *span),
+            Self::MacroCall { name, args, span } => Self::MacroCall {
+                name: *name,
+                args: args.clone(),
+                span: *span,
+            },
+        }
+    }
 }
 
 /// The code point and the annotations OTP retains in a quoted character.
@@ -206,6 +264,24 @@ impl CharLiteral {
     pub fn has_sign(&self) -> bool {
         !self.signs.is_empty()
     }
+}
+
+fn clone_list<T: link::Linked + Clone>(
+    mut rest: &T,
+    split: impl Fn(&T) -> Option<(&AstLink<T>, &AstLink<T>, Span)>,
+    cons: impl Fn(AstLink<T>, AstLink<T>, Span) -> T,
+) -> T {
+    let mut cells = Vec::new();
+    while let Some((head, tail, span)) = split(rest) {
+        cells.push((head.clone(), span));
+        rest = tail;
+    }
+    cells
+        .into_iter()
+        .rev()
+        .fold(rest.clone(), |tail, (head, span)| {
+            cons(head, tail.into(), span)
+        })
 }
 
 /// A single field in a map pattern: `KeyExpr := ValuePattern`.
@@ -252,8 +328,8 @@ pub enum Expr {
     Nil(Span),
     Variable(AtomId, Span),
     Tuple(Vec<Expr>, Span),
-    Cons(Box<Expr>, Box<Expr>, Span),
-    BinOp(BinOp, Box<Expr>, Box<Expr>, OperationSpan),
+    Cons(AstLink<Expr>, AstLink<Expr>, Span),
+    BinOp(BinOp, AstLink<Expr>, AstLink<Expr>, OperationSpan),
     UnaryOp(UnaryOp, Box<Expr>, OperationSpan),
     Match(Box<Pattern>, Box<Expr>, OperationSpan),
     Case(Box<Expr>, Vec<CaseClause>, Span),
@@ -400,11 +476,26 @@ impl Expr {
     pub fn list_parts(&self) -> ListParts<'_> {
         ListParts { rest: Some(self) }
     }
+
+    /// Visit the non-operator operands of a tree of binary operators in
+    /// source order. Use this only when the operators themselves are irrelevant.
+    pub fn binop_operands(&self) -> impl Iterator<Item = &Expr> {
+        let mut pending = vec![self];
+        std::iter::from_fn(move || {
+            while let Some(expr) = pending.pop() {
+                if let Expr::BinOp(_, left, right, _) = expr {
+                    pending.extend([right.as_ref(), left.as_ref()]);
+                } else {
+                    return Some(expr);
+                }
+            }
+            None
+        })
+    }
 }
 
-/// Written out so a list is copied in a loop: the language server copies
-/// each parsed module into its cache, and a derived copy recurses once per
-/// list element.
+/// The language server clones modules into its cache, so copying a long
+/// list or binary operator chain must not consume one stack frame per node.
 impl Clone for Expr {
     fn clone(&self) -> Self {
         match self {
@@ -417,21 +508,40 @@ impl Clone for Expr {
             Expr::Nil(span) => Expr::Nil(*span),
             Expr::Variable(name, span) => Expr::Variable(*name, *span),
             Expr::Tuple(elements, span) => Expr::Tuple(elements.clone(), *span),
-            Expr::Cons(..) => {
-                let mut cells = Vec::new();
-                let mut rest = self;
-                while let Expr::Cons(head, tail, span) = rest {
-                    cells.push((head.clone(), *span));
-                    rest = tail;
+            Expr::Cons(..) => clone_list(
+                self,
+                |expr| match expr {
+                    Expr::Cons(head, tail, span) => Some((head, tail, *span)),
+                    _ => None,
+                },
+                Expr::Cons,
+            ),
+            Expr::BinOp(..) => {
+                // A left- or right-associated spine needs the same postorder
+                // as recursive cloning, without consuming the thread stack.
+                enum Step<'a> {
+                    Visit(&'a Expr),
+                    Build(BinOp, OperationSpan),
                 }
-                cells
-                    .into_iter()
-                    .rev()
-                    .fold(rest.clone(), |tail, (head, span)| {
-                        Expr::Cons(head, Box::new(tail), span)
-                    })
+                let mut pending = vec![Step::Visit(self)];
+                let mut copies = Vec::new();
+                while let Some(step) = pending.pop() {
+                    match step {
+                        Step::Visit(Expr::BinOp(op, left, right, span)) => pending.extend([
+                            Step::Build(*op, *span),
+                            Step::Visit(right),
+                            Step::Visit(left),
+                        ]),
+                        Step::Visit(expr) => copies.push(expr.clone()),
+                        Step::Build(op, span) => {
+                            let right = copies.pop().unwrap();
+                            let left = copies.pop().unwrap();
+                            copies.push(Expr::BinOp(op, left.into(), right.into(), span));
+                        }
+                    }
+                }
+                copies.pop().unwrap()
             }
-            Expr::BinOp(op, lhs, rhs, span) => Expr::BinOp(*op, lhs.clone(), rhs.clone(), *span),
             Expr::UnaryOp(op, operand, span) => Expr::UnaryOp(*op, operand.clone(), *span),
             Expr::Match(pattern, value, span) => Expr::Match(pattern.clone(), value.clone(), *span),
             Expr::Case(scrutinee, clauses, span) => {

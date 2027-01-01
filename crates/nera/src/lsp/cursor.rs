@@ -57,8 +57,9 @@ pub(crate) fn find_cursor_in_pattern(
             }
             None
         }
-        ast::Pattern::Cons(h, t, _) => find_cursor_in_pattern(h, offset, source)
-            .or_else(|| find_cursor_in_pattern(t, offset, source)),
+        ast::Pattern::Cons(..) => pat
+            .list_parts()
+            .find_map(|part| find_cursor_in_pattern(part, offset, source)),
         ast::Pattern::Match(p1, p2, _) => find_cursor_in_pattern(p1, offset, source)
             .or_else(|| find_cursor_in_pattern(p2, offset, source)),
         ast::Pattern::Binary(segments, _) => {
@@ -315,8 +316,9 @@ pub(crate) fn find_cursor_in_expr(
             .find_map(|part| find_cursor_in_expr(part, offset, source)),
         ast::Expr::Send(h, t, _) => find_cursor_in_expr(h, offset, source)
             .or_else(|| find_cursor_in_expr(t, offset, source)),
-        ast::Expr::BinOp(_, lhs, rhs, _) => find_cursor_in_expr(lhs, offset, source)
-            .or_else(|| find_cursor_in_expr(rhs, offset, source)),
+        ast::Expr::BinOp(..) => expr
+            .binop_operands()
+            .find_map(|part| find_cursor_in_expr(part, offset, source)),
         ast::Expr::UnaryOp(_, e, _) | ast::Expr::Throw(e, _) | ast::Expr::Catch(e, _) => {
             find_cursor_in_expr(e, offset, source)
         }

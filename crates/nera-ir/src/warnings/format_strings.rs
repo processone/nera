@@ -229,7 +229,12 @@ fn check_expr(
                 check_expr(part, atom_names, warnings);
             }
         }
-        ast::Expr::Remote(h, t, _) | ast::Expr::Send(h, t, _) | ast::Expr::BinOp(_, h, t, _) => {
+        ast::Expr::BinOp(..) => {
+            for part in expr.binop_operands() {
+                check_expr(part, atom_names, warnings);
+            }
+        }
+        ast::Expr::Remote(h, t, _) | ast::Expr::Send(h, t, _) => {
             check_expr(h, atom_names, warnings);
             check_expr(t, atom_names, warnings);
         }

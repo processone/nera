@@ -741,70 +741,70 @@ fn compile_single_pattern_impl(
             }
         }
 
-        Pattern::Cons(head_pat, tail_pat, _) => {
-            // Test: is_cons(scrutinee) - check it's a list
-            let is_cons = builder.fresh_var();
-            builder.emit(Instruction::TypeTest(
-                is_cons,
-                TypeTestKind::IsList,
-                scrutinee,
-            ));
+        Pattern::Cons(..) => {
+            let mut value = scrutinee;
+            let mut rest = pattern;
+            while let Pattern::Cons(head, tail, _) = rest {
+                let is_list = builder.fresh_var();
+                builder.emit(Instruction::TypeTest(is_list, TypeTestKind::IsList, value));
+                let nonempty = builder.fresh_block_with_id();
+                builder.set_terminator(Terminator::Branch(is_list, nonempty, fail_block));
+                builder.start_block(nonempty);
 
-            let cons_check_block = builder.fresh_block_with_id();
-            builder.set_terminator(Terminator::Branch(is_cons, cons_check_block, fail_block));
+                let not_nil = builder.fresh_var();
+                let nil = builder.emit_const(Literal::Nil);
+                builder.emit(Instruction::BinOp(
+                    not_nil,
+                    ast::BinOp::ExactNotEq,
+                    value,
+                    nil,
+                ));
+                let destructure = builder.fresh_block_with_id();
+                builder.set_terminator(Terminator::Branch(not_nil, destructure, fail_block));
+                builder.start_block(destructure);
 
-            // Check it's not nil (it's a proper cons cell)
-            builder.start_block(cons_check_block);
-            let not_nil = builder.fresh_var();
-            let nil_val = builder.emit_const(Literal::Nil);
-            builder.emit(Instruction::BinOp(
-                not_nil,
-                nera_syntax::ast::BinOp::ExactNotEq,
-                scrutinee,
-                nil_val,
-            ));
+                let head_var = builder.fresh_var();
+                let tail_var = builder.fresh_var();
+                builder.emit(Instruction::ListHead(head_var, value));
+                builder.emit(Instruction::ListTail(tail_var, value));
+                let index = builder.current_blocks.len();
+                builder.close_current_block();
 
-            let destructure_block = builder.fresh_block_with_id();
-            builder.set_terminator(Terminator::Branch(not_nil, destructure_block, fail_block));
-
-            // Destructure: extract head and tail
-            builder.start_block(destructure_block);
-            let head_var = builder.fresh_var();
-            builder.emit(Instruction::ListHead(head_var, scrutinee));
-            let tail_var = builder.fresh_var();
-            builder.emit(Instruction::ListTail(tail_var, scrutinee));
-            // Close destructure_block before compile_match
+                // Compile the head now, since later cells can compare against
+                // its bindings. Its success continues with the next cell, not
+                // the clause guard; that guard sees the entire pattern.
+                let next_cell = builder.fresh_block_with_id();
+                let entry = compile_single_pattern(
+                    builder,
+                    head_var,
+                    head,
+                    &[],
+                    &[],
+                    None,
+                    next_cell,
+                    fail_block,
+                    seen_vars,
+                    outer_bindings,
+                );
+                builder.current_blocks[index].terminator = Terminator::Jump(entry, vec![]);
+                builder.start_block(next_cell);
+                (rest, value) = (tail, tail_var);
+            }
+            let index = builder.current_blocks.len();
             builder.close_current_block();
-
-            // Sub-match head and tail patterns
-            let mut all_scrutinees = vec![head_var, tail_var];
-            all_scrutinees.extend_from_slice(remaining_scrutinees);
-
-            let mut all_patterns = vec![*head_pat.clone(), *tail_pat.clone()];
-            all_patterns.extend_from_slice(remaining_patterns);
-
-            let next_clauses = vec![MatchClause {
-                patterns: all_patterns,
-                guard: guard.cloned(),
-                body_block,
-            }];
-            let next = compile_match_impl(
+            let entry = compile_single_pattern(
                 builder,
-                &all_scrutinees,
-                &next_clauses,
+                value,
+                rest,
+                remaining_scrutinees,
+                remaining_patterns,
+                guard,
+                body_block,
                 fail_block,
-                Some(seen_vars),
+                seen_vars,
                 outer_bindings,
             );
-
-            // Fix up destructure_block's terminator
-            if let Some(block) = builder
-                .current_blocks
-                .iter_mut()
-                .find(|b| b.id == destructure_block)
-            {
-                block.terminator = Terminator::Jump(next, vec![]);
-            }
+            builder.current_blocks[index].terminator = Terminator::Jump(entry, vec![]);
         }
 
         Pattern::Match(p1, p2, _) => {
@@ -1883,8 +1883,8 @@ pub(crate) fn string_to_cons_pattern_with_tail(
     // Build from right to left: last char wraps tail, then each preceding char wraps the rest
     for ch in s.chars().rev() {
         result = Pattern::Cons(
-            Box::new(Pattern::Integer(ch as i64, span)),
-            Box::new(result),
+            Pattern::Integer(ch as i64, span).into(),
+            result.into(),
             span,
         );
     }
@@ -1933,9 +1933,9 @@ mod tests {
         // Should be Cons(Integer(97), Cons(Integer(98), Nil))
         if let Pattern::Cons(head, tail, _) = pat {
             assert!(matches!(*head, Pattern::Integer(97, _)));
-            if let Pattern::Cons(head2, tail2, _) = *tail {
-                assert!(matches!(*head2, Pattern::Integer(98, _)));
-                assert!(matches!(*tail2, Pattern::Nil(_)));
+            if let Pattern::Cons(head2, tail2, _) = tail.as_ref() {
+                assert!(matches!(**head2, Pattern::Integer(98, _)));
+                assert!(matches!(**tail2, Pattern::Nil(_)));
             } else {
                 panic!("expected inner Cons, got {:?}", tail);
             }
@@ -1957,7 +1957,7 @@ mod tests {
                 } else {
                     panic!("expected Integer at position {}, got {:?}", i, head);
                 }
-                current = *tail;
+                current = tail.into_inner();
             } else {
                 panic!("expected Cons at position {}, got {:?}", i, current);
             }

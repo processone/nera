@@ -206,7 +206,12 @@ fn check_shadowed_in_expr(
                 check_shadowed_in_expr(part, outer_scope, atom_names, warnings);
             }
         }
-        ast::Expr::Remote(h, t, _) | ast::Expr::Send(h, t, _) | ast::Expr::BinOp(_, h, t, _) => {
+        ast::Expr::BinOp(..) => {
+            for part in expr.binop_operands() {
+                check_shadowed_in_expr(part, outer_scope, atom_names, warnings);
+            }
+        }
+        ast::Expr::Remote(h, t, _) | ast::Expr::Send(h, t, _) => {
             check_shadowed_in_expr(h, outer_scope, atom_names, warnings);
             check_shadowed_in_expr(t, outer_scope, atom_names, warnings);
         }

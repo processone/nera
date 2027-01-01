@@ -221,9 +221,10 @@ fn check_nested_guards(
             check_nested_guards(hd, context, diagnostics);
             check_nested_guards(tl, context, diagnostics);
         }
-        ast::Expr::BinOp(_, lhs, rhs, _) => {
-            check_nested_guards(lhs, context, diagnostics);
-            check_nested_guards(rhs, context, diagnostics);
+        ast::Expr::BinOp(..) => {
+            for part in expr.binop_operands() {
+                check_nested_guards(part, context, diagnostics);
+            }
         }
         ast::Expr::UnaryOp(_, operand, _) => {
             check_nested_guards(operand, context, diagnostics);
@@ -403,16 +404,22 @@ fn validate_guard_expr(
         | ast::Expr::String(..)
         | ast::Expr::Nil(..) => {}
 
-        // Binary/unary operators — recursively validate operands.
-        ast::Expr::BinOp(op, lhs, rhs, span) => {
-            // ListAppend and ListSubtract are not allowed in guards.
-            match op {
-                ast::BinOp::ListAppend | ast::BinOp::ListSubtract => {
-                    emit_illegal_guard_expr(span.expression, diagnostics);
-                }
-                _ => {
-                    validate_guard_expr(lhs, context, diagnostics);
-                    validate_guard_expr(rhs, context, diagnostics);
+        ast::Expr::BinOp(..) => {
+            let mut pending = vec![expr];
+            while let Some(expr) = pending.pop() {
+                match expr {
+                    ast::Expr::BinOp(
+                        ast::BinOp::ListAppend | ast::BinOp::ListSubtract,
+                        _,
+                        _,
+                        span,
+                    ) => {
+                        emit_illegal_guard_expr(span.expression, diagnostics);
+                    }
+                    ast::Expr::BinOp(_, lhs, rhs, _) => {
+                        pending.extend([rhs.as_ref(), lhs.as_ref()])
+                    }
+                    operand => validate_guard_expr(operand, context, diagnostics),
                 }
             }
         }

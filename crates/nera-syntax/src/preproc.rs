@@ -148,41 +148,64 @@ fn eval_condition(
     names: &HashMap<crate::ast::AtomId, String>,
 ) -> Option<bool> {
     use crate::ast::{BinOp, Expr, UnaryOp};
-    match expr {
-        Expr::Atom(id, _) => match names.get(id)?.as_str() {
-            "true" => Some(true),
-            "false" => Some(false),
-            _ => None,
-        },
-        Expr::UnaryOp(UnaryOp::Not, inner, _) => Some(!eval_condition(inner, names)?),
-        Expr::BinOp(op, a, b, _) => {
-            match op {
-                BinOp::Andalso => {
-                    return Some(eval_condition(a, names)? && eval_condition(b, names)?)
-                }
-                BinOp::Orelse => {
-                    return Some(eval_condition(a, names)? || eval_condition(b, names)?)
-                }
-                BinOp::And => return Some(eval_condition(a, names)? & eval_condition(b, names)?),
-                BinOp::Or => return Some(eval_condition(a, names)? | eval_condition(b, names)?),
-                BinOp::Xor => return Some(eval_condition(a, names)? ^ eval_condition(b, names)?),
-                _ => {}
-            }
-            let (Some(a), Some(b)) = (a.small_integer(), b.small_integer()) else {
-                return None;
-            };
-            Some(match op {
-                BinOp::Eq | BinOp::ExactEq => a == b,
-                BinOp::NotEq | BinOp::ExactNotEq => a != b,
-                BinOp::Lt => a < b,
-                BinOp::LtEq => a <= b,
-                BinOp::Gt => a > b,
-                BinOp::GtEq => a >= b,
-                _ => return None,
-            })
-        }
-        _ => None,
+    enum Step<'a> {
+        Eval(&'a Expr),
+        Not,
+        AfterLeft(BinOp, &'a Expr),
+        Combine(BinOp, bool),
     }
+
+    let mut pending = vec![Step::Eval(expr)];
+    let mut value = false;
+    while let Some(step) = pending.pop() {
+        match step {
+            Step::Eval(Expr::Atom(id, _)) => {
+                value = match names.get(id)?.as_str() {
+                    "true" => true,
+                    "false" => false,
+                    _ => return None,
+                };
+            }
+            Step::Eval(Expr::UnaryOp(UnaryOp::Not, inner, _)) => {
+                pending.extend([Step::Not, Step::Eval(inner)]);
+            }
+            Step::Eval(Expr::BinOp(op, a, b, _)) => {
+                if matches!(
+                    op,
+                    BinOp::Andalso | BinOp::Orelse | BinOp::And | BinOp::Or | BinOp::Xor
+                ) {
+                    pending.extend([Step::AfterLeft(*op, b), Step::Eval(a)]);
+                } else {
+                    let (Some(a), Some(b)) = (a.small_integer(), b.small_integer()) else {
+                        return None;
+                    };
+                    value = match op {
+                        BinOp::Eq | BinOp::ExactEq => a == b,
+                        BinOp::NotEq | BinOp::ExactNotEq => a != b,
+                        BinOp::Lt => a < b,
+                        BinOp::LtEq => a <= b,
+                        BinOp::Gt => a > b,
+                        BinOp::GtEq => a >= b,
+                        _ => return None,
+                    };
+                }
+            }
+            Step::Eval(_) => return None,
+            Step::Not => value = !value,
+            Step::AfterLeft(BinOp::Andalso, _) if !value => {}
+            Step::AfterLeft(BinOp::Orelse, _) if value => {}
+            Step::AfterLeft(op, rhs) => pending.extend([Step::Combine(op, value), Step::Eval(rhs)]),
+            Step::Combine(op, lhs) => {
+                value = match op {
+                    BinOp::And | BinOp::Andalso => lhs & value,
+                    BinOp::Or | BinOp::Orelse => lhs | value,
+                    BinOp::Xor => lhs ^ value,
+                    _ => unreachable!(),
+                };
+            }
+        }
+    }
+    Some(value)
 }
 
 /// Locations for tokens whose spelling and diagnostic span come from different places.

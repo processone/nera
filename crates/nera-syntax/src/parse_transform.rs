@@ -230,27 +230,21 @@ fn walk_children(rewrite: &mut impl Rewrite, expr: &mut Expr) {
             }
         }
         Expr::Tuple(exprs, _) | Expr::Block(exprs, _) => walk_body(rewrite, exprs),
-        // Each tail is offered to `rewrite` in turn, as `walk` would, but in
-        // a loop: a long list literal nests one `Cons` per element.
-        Expr::Cons(head, tail, _) => {
-            walk(rewrite, head);
-            let mut rest = &mut **tail;
-            while !rewrite.rewrite(rest) {
-                match rest {
-                    Expr::Cons(head, tail, _) => {
-                        walk(rewrite, head);
-                        rest = &mut **tail;
+        Expr::Cons(left, right, _) | Expr::BinOp(_, left, right, _) => {
+            let mut pending = vec![&mut **right, &mut **left];
+            while let Some(expr) = pending.pop() {
+                if rewrite.rewrite(expr) {
+                    continue;
+                }
+                match expr {
+                    Expr::Cons(left, right, _) | Expr::BinOp(_, left, right, _) => {
+                        pending.extend([&mut **right, &mut **left]);
                     }
-                    other => {
-                        walk_children(rewrite, other);
-                        break;
-                    }
+                    other => walk_children(rewrite, other),
                 }
             }
         }
-        Expr::BinOp(_, left, right, _)
-        | Expr::Send(left, right, _)
-        | Expr::Remote(left, right, _) => {
+        Expr::Send(left, right, _) | Expr::Remote(left, right, _) => {
             walk(rewrite, left);
             walk(rewrite, right);
         }
@@ -418,7 +412,7 @@ impl Vararg {
             .map(|n| {
                 let params = &self.params[..n];
                 let args = params.iter().fold(Expr::Nil(span), |tail, &param| {
-                    Expr::Cons(Box::new(Expr::Variable(param, span)), Box::new(tail), span)
+                    Expr::Cons(Expr::Variable(param, span).into(), tail.into(), span)
                 });
                 let call = Expr::Call(call_target(handler.clone()), vec![args], span);
                 let fun = Expr::Fun(
@@ -527,31 +521,16 @@ impl ProperTransformer<'_> {
     }
 
     fn rewrite_type(&mut self, expr: &mut Expr) {
-        match expr {
-            Expr::Tuple(elements, _) => elements.iter_mut().for_each(|e| self.rewrite_type(e)),
-            Expr::Cons(head, tail, _)
-            | Expr::BinOp(crate::ast::BinOp::ListAppend, head, tail, _) => {
-                self.rewrite_type(head);
-                self.rewrite_type(tail);
-            }
-            Expr::Call(CallTarget::Remote(module, function), args, _)
-                if matches!(
-                    (module.as_ref(), function.as_ref()),
-                    (Expr::Atom(..), Expr::Atom(..))
-                ) =>
-            {
-                args.iter_mut().for_each(|a| self.rewrite_type(a));
-            }
-            Expr::Call(CallTarget::Local(name, name_span), args, span) => {
+        let mut pending = vec![expr];
+        while let Some(expr) = pending.pop() {
+            if let Expr::Call(CallTarget::Local(name, name_span), args, span) = expr {
                 let call = (*name, args.len() as u32);
                 let auto_imported = || {
                     resolve(self.interner, call.0)
                         .is_some_and(|name| (self.is_auto_import)(name, call.1))
                         && !self.no_auto_import.contains(&call)
                 };
-                if self.calls.contains(&call) || auto_imported() {
-                    args.iter_mut().for_each(|a| self.rewrite_type(a));
-                } else {
+                if !self.calls.contains(&call) && !auto_imported() {
                     let span = *span;
                     let ty = if self.native_types {
                         // Different macro expansions can share source spans.
@@ -559,7 +538,7 @@ impl ProperTransformer<'_> {
                     } else if let Some(text) = (self.written)(*name_span) {
                         Expr::String(text, span)
                     } else {
-                        return;
+                        continue;
                     };
                     *expr = Expr::Call(
                         CallTarget::Remote(
@@ -569,9 +548,26 @@ impl ProperTransformer<'_> {
                         vec![Expr::Atom(self.module, span), ty],
                         span,
                     );
+                    continue;
                 }
             }
-            _ => {}
+            match expr {
+                Expr::Cons(head, tail, _) | Expr::BinOp(BinOp::ListAppend, head, tail, _) => {
+                    pending.extend([&mut **tail, &mut **head]);
+                }
+                Expr::Tuple(args, _) | Expr::Call(CallTarget::Local(..), args, _) => {
+                    pending.extend(args.iter_mut().rev());
+                }
+                Expr::Call(CallTarget::Remote(module, function), args, _) => {
+                    if matches!(
+                        (module.as_ref(), function.as_ref()),
+                        (Expr::Atom(..), Expr::Atom(..))
+                    ) {
+                        pending.extend(args.iter_mut().rev());
+                    }
+                }
+                _ => {}
+            }
         }
     }
 }
@@ -701,7 +697,7 @@ impl Rewrite for RecordForms {
                 match kind {
                     Expr::Atom(kind, _) if *kind == self.fields => {
                         fields.iter().rev().fold(Expr::Nil(span), |tail, &field| {
-                            Expr::Cons(Box::new(Expr::Atom(field, span)), Box::new(tail), span)
+                            Expr::Cons(Expr::Atom(field, span).into(), tail.into(), span)
                         })
                     }
                     Expr::Atom(kind, _) if *kind == self.size => {
@@ -786,18 +782,18 @@ impl RecordForms {
         let is_tuple = call(self.is_tuple, vec![term.clone()]);
         let tuple_size = Expr::BinOp(
             BinOp::ExactEq,
-            Box::new(call(self.tuple_size, vec![term.clone()])),
-            Box::new(Expr::Integer(size as i64, span)),
+            call(self.tuple_size, vec![term.clone()]).into(),
+            Expr::Integer(size as i64, span).into(),
             op,
         );
         let tag = Expr::BinOp(
             BinOp::ExactEq,
-            Box::new(call(self.element, vec![Expr::Integer(1, span), term])),
-            Box::new(Expr::Atom(record, span)),
+            call(self.element, vec![Expr::Integer(1, span), term]).into(),
+            Expr::Atom(record, span).into(),
             op,
         );
-        let rest = Expr::BinOp(BinOp::Andalso, Box::new(tuple_size), Box::new(tag), op);
-        Expr::BinOp(BinOp::Andalso, Box::new(is_tuple), Box::new(rest), op)
+        let rest = Expr::BinOp(BinOp::Andalso, tuple_size.into(), tag.into(), op);
+        Expr::BinOp(BinOp::Andalso, is_tuple.into(), rest.into(), op)
     }
 }
 

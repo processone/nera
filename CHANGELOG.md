@@ -73,6 +73,10 @@ remain at version 0.1.2. The earlier `v0.1.2-experimental` prerelease is separat
   logging, persistent terms, code loading, expression scanning and in-process
   restart. These are partial implementations; see [known limits](docs/KNOWN_LIMITS.md).
 
+- Checking and editing modules with long list patterns or binary operator
+  chains no longer exhausts the language server's stack one element at a
+  time. Releasing a parsed list and rewriting lists in PropEr type arguments
+  also no longer recurse once per element.
 - On the Unix socket reactor, a `gen_tcp:send/2` started while an earlier send
   on the same socket is still waiting for its peer to read now waits behind it,
   so the peer gets each send whole and in the order they were called, as on

@@ -120,120 +120,7 @@ impl IrBuilder {
                 Ok(result)
             }
 
-            ast::Expr::BinOp(op, lhs, rhs, span) => {
-                // `andalso` and `orelse` must short-circuit: the right-hand
-                // side is evaluated only when the left-hand side's truth
-                // value requires it. Emit control flow to achieve that.
-                match op {
-                    BinOp::Andalso | BinOp::Orelse => {
-                        let lhs_var = self.lower_expr(lhs, false)?;
-                        let result = self.fresh_var();
-
-                        let eval_rhs_block = self.fresh_block_with_id();
-                        let skip_block = self.fresh_block_with_id();
-                        let merge_block = self.fresh_block_with_id();
-
-                        // andalso: true → eval rhs, false → lhs is the result
-                        // orelse:  true → lhs is the result, false → eval rhs
-                        // A branch tests for `true` directly, without a call.
-                        let (on_true, on_false) = match op {
-                            BinOp::Andalso => (eval_rhs_block, skip_block),
-                            BinOp::Orelse => (skip_block, eval_rhs_block),
-                            _ => unreachable!(),
-                        };
-
-                        if Self::expr_is_boolean(lhs) {
-                            self.set_terminator(Terminator::Branch(lhs_var, on_true, on_false));
-                            self.close_current_block();
-                        } else {
-                            // Any other left value raises error:{badarg, Value}
-                            // before the right side runs, as on BEAM.
-                            let check_block = self.fresh_block_with_id();
-                            let badarg_block = self.fresh_block_with_id();
-                            self.set_terminator(Terminator::Branch(lhs_var, on_true, check_block));
-                            self.close_current_block();
-
-                            self.start_block(check_block);
-                            let false_val = self.emit_const(Literal::Atom(self.false_atom_id));
-                            let is_false = self.fresh_var();
-                            self.emit(Instruction::BinOp(
-                                is_false,
-                                BinOp::ExactEq,
-                                lhs_var,
-                                false_val,
-                            ));
-                            self.set_terminator(Terminator::Branch(
-                                is_false,
-                                on_false,
-                                badarg_block,
-                            ));
-                            self.close_current_block();
-
-                            self.start_block(badarg_block);
-                            self.emit_operation_line(span.anchor);
-                            let badarg = self.atom_id_for("badarg");
-                            let badarg = self.emit_const(Literal::Atom(badarg));
-                            let reason = self.fresh_var();
-                            self.emit(Instruction::MakeTuple(reason, vec![badarg, lhs_var]));
-                            let exc_result = self.fresh_var();
-                            self.emit(Instruction::RaiseException(
-                                exc_result,
-                                ExceptionClass::Error,
-                                reason,
-                            ));
-                            self.set_raise_terminator(exc_result);
-                            self.close_current_block();
-                        }
-
-                        // eval_rhs: evaluate rhs and use it as result
-                        self.start_block(eval_rhs_block);
-                        let branch = self.enter_branch();
-                        let rhs_var = self.lower_expr(rhs, false)?;
-                        self.emit(Instruction::Move(result, rhs_var));
-                        self.set_terminator(Terminator::Jump(merge_block, vec![]));
-                        self.close_current_block();
-                        self.leave_branch(&branch);
-
-                        // skip: short-circuit — result is lhs (false for andalso, true for orelse)
-                        self.start_block(skip_block);
-                        self.emit(Instruction::Move(result, lhs_var));
-                        self.set_terminator(Terminator::Jump(merge_block, vec![]));
-                        self.close_current_block();
-
-                        self.start_block(merge_block);
-                        Ok(result)
-                    }
-                    _ => {
-                        let lhs_var = self.lower_expr(lhs, false)?;
-                        let rhs_var = self.lower_expr(rhs, false)?;
-                        let result = self.fresh_var();
-                        if let Some(operation) = ArithmeticOp::from_binary(*op, lhs_var, rhs_var) {
-                            self.emit_arithmetic(
-                                result,
-                                operation,
-                                self.operation_line(span.anchor),
-                            );
-                        } else {
-                            let may_raise = Self::binop_may_raise(*op);
-                            let line = if may_raise {
-                                self.operation_line(span.anchor)
-                            } else {
-                                0
-                            };
-                            let inst = if line != 0 {
-                                Instruction::BinOpAtLine(result, *op, lhs_var, rhs_var, line)
-                            } else {
-                                Instruction::BinOp(result, *op, lhs_var, rhs_var)
-                            };
-                            self.emit(inst);
-                            if may_raise {
-                                self.branch_on_pending_exception();
-                            }
-                        }
-                        Ok(result)
-                    }
-                }
-            }
+            ast::Expr::BinOp(..) => self.lower_binop_tree(expr),
 
             ast::Expr::UnaryOp(op, operand, span) => {
                 let operand_var = self.lower_expr(operand, false)?;
@@ -1941,14 +1828,167 @@ impl IrBuilder {
         Ok(result_var)
     }
 
+    fn lower_binop_tree(&mut self, expr: &ast::Expr) -> Result<VarId, LowerError> {
+        enum Step<'a> {
+            Visit(&'a ast::Expr),
+            AfterLeft(BinOp, &'a ast::Expr, &'a ast::Expr, ast::OperationSpan),
+            Strict(BinOp, VarId, ast::OperationSpan),
+            ShortCircuit {
+                result: VarId,
+                lhs: VarId,
+                skip: BlockId,
+                merge: BlockId,
+                branch: Option<super::pattern_lower::BranchState>,
+            },
+        }
+
+        // The continuations preserve both operand evaluation order and the
+        // point at which a short-circuit right operand enters its branch.
+        let mut pending = vec![Step::Visit(expr)];
+        let mut value = None;
+        while let Some(step) = pending.pop() {
+            match step {
+                Step::Visit(ast::Expr::BinOp(op, left, right, span)) => {
+                    pending.push(Step::AfterLeft(*op, left, right, *span));
+                    pending.push(Step::Visit(left));
+                }
+                Step::Visit(expr) => value = Some(self.lower_expr(expr, false)?),
+                Step::AfterLeft(op, left, right, span) => {
+                    let lhs_var = value.take().unwrap();
+                    if matches!(op, BinOp::Andalso | BinOp::Orelse) {
+                        let result = self.fresh_var();
+
+                        let eval_rhs_block = self.fresh_block_with_id();
+                        let skip_block = self.fresh_block_with_id();
+                        let merge_block = self.fresh_block_with_id();
+
+                        // andalso: true → eval rhs, false → lhs is the result
+                        // orelse:  true → lhs is the result, false → eval rhs
+                        // A branch tests for `true` directly, without a call.
+                        let (on_true, on_false) = match op {
+                            BinOp::Andalso => (eval_rhs_block, skip_block),
+                            BinOp::Orelse => (skip_block, eval_rhs_block),
+                            _ => unreachable!(),
+                        };
+
+                        if Self::expr_is_boolean(left) {
+                            self.set_terminator(Terminator::Branch(lhs_var, on_true, on_false));
+                            self.close_current_block();
+                        } else {
+                            // Any other left value raises error:{badarg, Value}
+                            // before the right side runs, as on BEAM.
+                            let check_block = self.fresh_block_with_id();
+                            let badarg_block = self.fresh_block_with_id();
+                            self.set_terminator(Terminator::Branch(lhs_var, on_true, check_block));
+                            self.close_current_block();
+
+                            self.start_block(check_block);
+                            let false_val = self.emit_const(Literal::Atom(self.false_atom_id));
+                            let is_false = self.fresh_var();
+                            self.emit(Instruction::BinOp(
+                                is_false,
+                                BinOp::ExactEq,
+                                lhs_var,
+                                false_val,
+                            ));
+                            self.set_terminator(Terminator::Branch(
+                                is_false,
+                                on_false,
+                                badarg_block,
+                            ));
+                            self.close_current_block();
+
+                            self.start_block(badarg_block);
+                            self.emit_operation_line(span.anchor);
+                            let badarg = self.atom_id_for("badarg");
+                            let badarg = self.emit_const(Literal::Atom(badarg));
+                            let reason = self.fresh_var();
+                            self.emit(Instruction::MakeTuple(reason, vec![badarg, lhs_var]));
+                            let exc_result = self.fresh_var();
+                            self.emit(Instruction::RaiseException(
+                                exc_result,
+                                ExceptionClass::Error,
+                                reason,
+                            ));
+                            self.set_raise_terminator(exc_result);
+                            self.close_current_block();
+                        }
+
+                        self.start_block(eval_rhs_block);
+                        let branch = self.enter_branch();
+                        pending.push(Step::ShortCircuit {
+                            result,
+                            lhs: lhs_var,
+                            skip: skip_block,
+                            merge: merge_block,
+                            branch,
+                        });
+                    } else {
+                        pending.push(Step::Strict(op, lhs_var, span));
+                    }
+                    pending.push(Step::Visit(right));
+                }
+                Step::ShortCircuit {
+                    result,
+                    lhs: lhs_var,
+                    skip: skip_block,
+                    merge: merge_block,
+                    branch,
+                } => {
+                    let rhs_var = value.take().unwrap();
+                    self.emit(Instruction::Move(result, rhs_var));
+                    self.set_terminator(Terminator::Jump(merge_block, vec![]));
+                    self.close_current_block();
+                    self.leave_branch(&branch);
+
+                    self.start_block(skip_block);
+                    self.emit(Instruction::Move(result, lhs_var));
+                    self.set_terminator(Terminator::Jump(merge_block, vec![]));
+                    self.close_current_block();
+
+                    self.start_block(merge_block);
+                    value = Some(result);
+                }
+                Step::Strict(op, lhs_var, span) => {
+                    let rhs_var = value.take().unwrap();
+                    let result = self.fresh_var();
+                    if let Some(operation) = ArithmeticOp::from_binary(op, lhs_var, rhs_var) {
+                        self.emit_arithmetic(result, operation, self.operation_line(span.anchor));
+                    } else {
+                        let may_raise = Self::binop_may_raise(op);
+                        let line = if may_raise {
+                            self.operation_line(span.anchor)
+                        } else {
+                            0
+                        };
+                        let inst = if line != 0 {
+                            Instruction::BinOpAtLine(result, op, lhs_var, rhs_var, line)
+                        } else {
+                            Instruction::BinOp(result, op, lhs_var, rhs_var)
+                        };
+                        self.emit(inst);
+                        if may_raise {
+                            self.branch_on_pending_exception();
+                        }
+                    }
+                    value = Some(result);
+                }
+            }
+        }
+        Ok(value.unwrap())
+    }
+
     /// Whether an expression can only yield `true` or `false` when it returns:
     /// a comparison, `not`, a strict boolean operator, or `andalso`/`orelse`
     /// whose right side is one of these. Its `andalso`/`orelse` needs no
     /// check that the left side is a boolean, and a comprehension filter of
     /// this form needs no `bad_filter` check.
-    pub(super) fn expr_is_boolean(expr: &ast::Expr) -> bool {
+    pub(super) fn expr_is_boolean(mut expr: &ast::Expr) -> bool {
+        while let ast::Expr::BinOp(BinOp::Andalso | BinOp::Orelse, _, right, _) = expr {
+            expr = right;
+        }
         match expr {
-            ast::Expr::BinOp(op, _, right, _) => match op {
+            ast::Expr::BinOp(op, _, _, _) => match op {
                 BinOp::Eq
                 | BinOp::ExactEq
                 | BinOp::NotEq
@@ -1960,7 +2000,6 @@ impl IrBuilder {
                 | BinOp::And
                 | BinOp::Or
                 | BinOp::Xor => true,
-                BinOp::Andalso | BinOp::Orelse => Self::expr_is_boolean(right),
                 _ => false,
             },
             ast::Expr::UnaryOp(ast::UnaryOp::Not, _, _) => true,
@@ -1970,32 +2009,35 @@ impl IrBuilder {
 
     fn guard_expr_may_throw(expr: &ast::Expr) -> bool {
         match expr {
-            // Comparisons, type tests, boolean ops are safe
-            ast::Expr::BinOp(op, left, right, _) => {
-                match op {
-                    // A left side that may not be a boolean raises badarg.
-                    BinOp::Andalso | BinOp::Orelse => {
-                        !Self::expr_is_boolean(left)
-                            || Self::guard_expr_may_throw(left)
-                            || Self::guard_expr_may_throw(right)
+            ast::Expr::BinOp(..) => {
+                let mut pending = vec![expr];
+                while let Some(expr) = pending.pop() {
+                    match expr {
+                        ast::Expr::BinOp(op, left, right, _) => match op {
+                            BinOp::Andalso | BinOp::Orelse if !Self::expr_is_boolean(left) => {
+                                return true
+                            }
+                            BinOp::Add
+                            | BinOp::Sub
+                            | BinOp::Mul
+                            | BinOp::Div
+                            | BinOp::IntDiv
+                            | BinOp::Rem
+                            | BinOp::Band
+                            | BinOp::Bor
+                            | BinOp::Bxor
+                            | BinOp::Bsl
+                            | BinOp::Bsr
+                            | BinOp::And
+                            | BinOp::Or
+                            | BinOp::Xor => return true,
+                            _ => pending.extend([right.as_ref(), left.as_ref()]),
+                        },
+                        operand if Self::guard_expr_may_throw(operand) => return true,
+                        _ => {}
                     }
-                    // Arithmetic can throw (badarith)
-                    BinOp::Add
-                    | BinOp::Sub
-                    | BinOp::Mul
-                    | BinOp::Div
-                    | BinOp::IntDiv
-                    | BinOp::Rem
-                    | BinOp::Band
-                    | BinOp::Bor
-                    | BinOp::Bxor
-                    | BinOp::Bsl
-                    | BinOp::Bsr => true,
-                    // Boolean ops can throw (badarg) on non-boolean operands
-                    BinOp::And | BinOp::Or | BinOp::Xor => true,
-                    // Comparisons are safe but operands might throw
-                    _ => Self::guard_expr_may_throw(left) || Self::guard_expr_may_throw(right),
                 }
+                false
             }
             ast::Expr::UnaryOp(op, _operand, _) => match op {
                 // Unary operators can throw (badarg/badarith) on invalid operand types.

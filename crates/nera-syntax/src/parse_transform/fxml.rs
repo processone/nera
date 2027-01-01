@@ -43,7 +43,7 @@ impl Fxml<'_> {
             .into_iter()
             .rev()
             .fold(Expr::Nil(span), |tail, item| {
-                Expr::Cons(Box::new(item), Box::new(tail), span)
+                Expr::Cons(item.into(), tail.into(), span)
             })
     }
 

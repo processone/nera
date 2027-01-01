@@ -400,7 +400,7 @@ impl super::Sql<'_> {
         let empty = Pattern::Tuple(vec![selected, Pattern::Nil(span)], span);
         let yes = self.sql_pattern_atom("true", span);
         let singleton = Pattern::Tuple(vec![yes], span);
-        let list = Pattern::Cons(Box::new(singleton), Box::new(Pattern::Nil(span)), span);
+        let list = Pattern::Cons(singleton.into(), Pattern::Nil(span).into(), span);
         let selected = self.sql_pattern_atom("selected", span);
         let true_result = Pattern::Tuple(vec![selected, list], span);
         let selected = self.sql_pattern_atom("selected", span);
@@ -454,8 +454,8 @@ impl super::Sql<'_> {
             let version_expr = self.var("__Version", span);
             let guard = Expr::BinOp(
                 BinOp::GtEq,
-                Box::new(version_expr),
-                Box::new(Expr::Integer(minimum, span)),
+                version_expr.into(),
+                Expr::Integer(minimum, span).into(),
                 OperationSpan {
                     expression: span,
                     anchor: span,

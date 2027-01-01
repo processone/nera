@@ -246,10 +246,11 @@ fn find_func_span_in_expr(expr: &ast::Expr, source: &str, offset: usize) -> Opti
             .find_map(|part| find_func_span_in_expr(part, source, offset)),
         ast::Expr::Remote(h, t, _) => find_func_span_in_expr(h, source, offset)
             .or_else(|| find_func_span_in_expr(t, source, offset)),
-        ast::Expr::BinOp(_, l, r, _) | ast::Expr::Send(l, r, _) => {
-            find_func_span_in_expr(l, source, offset)
-                .or_else(|| find_func_span_in_expr(r, source, offset))
-        }
+        ast::Expr::BinOp(..) => expr
+            .binop_operands()
+            .find_map(|part| find_func_span_in_expr(part, source, offset)),
+        ast::Expr::Send(l, r, _) => find_func_span_in_expr(l, source, offset)
+            .or_else(|| find_func_span_in_expr(r, source, offset)),
         ast::Expr::UnaryOp(_, e, _) | ast::Expr::Throw(e, _) | ast::Expr::Catch(e, _) => {
             find_func_span_in_expr(e, source, offset)
         }
@@ -657,10 +658,11 @@ fn find_rename_target_in_expr(
             .find_map(|part| find_rename_target_in_expr(part, source, offset, cur_mod)),
         ast::Expr::Remote(h, t, _) => find_rename_target_in_expr(h, source, offset, cur_mod)
             .or_else(|| find_rename_target_in_expr(t, source, offset, cur_mod)),
-        ast::Expr::BinOp(_, l, r, _) | ast::Expr::Send(l, r, _) => {
-            find_rename_target_in_expr(l, source, offset, cur_mod)
-                .or_else(|| find_rename_target_in_expr(r, source, offset, cur_mod))
-        }
+        ast::Expr::BinOp(..) => expr
+            .binop_operands()
+            .find_map(|part| find_rename_target_in_expr(part, source, offset, cur_mod)),
+        ast::Expr::Send(l, r, _) => find_rename_target_in_expr(l, source, offset, cur_mod)
+            .or_else(|| find_rename_target_in_expr(r, source, offset, cur_mod)),
         ast::Expr::UnaryOp(_, e, _) | ast::Expr::Throw(e, _) | ast::Expr::Catch(e, _) => {
             find_rename_target_in_expr(e, source, offset, cur_mod)
         }
@@ -1086,7 +1088,12 @@ fn collect_call_spans_in_expr(
             collect_call_spans_in_expr(h, source, target_mod, name, arity, out);
             collect_call_spans_in_expr(t, source, target_mod, name, arity, out);
         }
-        ast::Expr::BinOp(_, l, r, _) | ast::Expr::Send(l, r, _) => {
+        ast::Expr::BinOp(..) => {
+            for part in expr.binop_operands() {
+                collect_call_spans_in_expr(part, source, target_mod, name, arity, out);
+            }
+        }
+        ast::Expr::Send(l, r, _) => {
             collect_call_spans_in_expr(l, source, target_mod, name, arity, out);
             collect_call_spans_in_expr(r, source, target_mod, name, arity, out);
         }
@@ -1353,7 +1360,12 @@ fn collect_record_spans_in_expr(
                 collect_record_spans_in_expr(part, source, record_name, out);
             }
         }
-        ast::Expr::Remote(h, t, _) | ast::Expr::BinOp(_, h, t, _) | ast::Expr::Send(h, t, _) => {
+        ast::Expr::BinOp(..) => {
+            for part in expr.binop_operands() {
+                collect_record_spans_in_expr(part, source, record_name, out);
+            }
+        }
+        ast::Expr::Remote(h, t, _) | ast::Expr::Send(h, t, _) => {
             collect_record_spans_in_expr(h, source, record_name, out);
             collect_record_spans_in_expr(t, source, record_name, out);
         }
@@ -1516,9 +1528,10 @@ fn collect_record_spans_in_pattern(
                 collect_record_spans_in_pattern(p, source, record_name, out);
             }
         }
-        ast::Pattern::Cons(h, t, _) => {
-            collect_record_spans_in_pattern(h, source, record_name, out);
-            collect_record_spans_in_pattern(t, source, record_name, out);
+        ast::Pattern::Cons(..) => {
+            for part in pat.list_parts() {
+                collect_record_spans_in_pattern(part, source, record_name, out);
+            }
         }
         ast::Pattern::Match(l, r, _) => {
             collect_record_spans_in_pattern(l, source, record_name, out);
@@ -1580,9 +1593,10 @@ fn collect_var_spans_in_pattern(
                 collect_var_spans_in_pattern(p, source, var_name, out);
             }
         }
-        ast::Pattern::Cons(h, t, _) => {
-            collect_var_spans_in_pattern(h, source, var_name, out);
-            collect_var_spans_in_pattern(t, source, var_name, out);
+        ast::Pattern::Cons(..) => {
+            for part in pat.list_parts() {
+                collect_var_spans_in_pattern(part, source, var_name, out);
+            }
         }
         ast::Pattern::Match(l, r, _) => {
             collect_var_spans_in_pattern(l, source, var_name, out);
@@ -1674,7 +1688,12 @@ fn collect_var_spans_in_expr(expr: &ast::Expr, source: &str, var_name: &str, out
                 collect_var_spans_in_expr(part, source, var_name, out);
             }
         }
-        ast::Expr::Remote(h, t, _) | ast::Expr::BinOp(_, h, t, _) | ast::Expr::Send(h, t, _) => {
+        ast::Expr::BinOp(..) => {
+            for part in expr.binop_operands() {
+                collect_var_spans_in_expr(part, source, var_name, out);
+            }
+        }
+        ast::Expr::Remote(h, t, _) | ast::Expr::Send(h, t, _) => {
             collect_var_spans_in_expr(h, source, var_name, out);
             collect_var_spans_in_expr(t, source, var_name, out);
         }
@@ -1913,7 +1932,12 @@ fn collect_var_highlights_in_expr(
                 collect_var_highlights_in_expr(part, source, var_name, writes, reads);
             }
         }
-        ast::Expr::Remote(h, t, _) | ast::Expr::BinOp(_, h, t, _) | ast::Expr::Send(h, t, _) => {
+        ast::Expr::BinOp(..) => {
+            for part in expr.binop_operands() {
+                collect_var_highlights_in_expr(part, source, var_name, writes, reads);
+            }
+        }
+        ast::Expr::Remote(h, t, _) | ast::Expr::Send(h, t, _) => {
             collect_var_highlights_in_expr(h, source, var_name, writes, reads);
             collect_var_highlights_in_expr(t, source, var_name, writes, reads);
         }
@@ -2238,7 +2262,20 @@ fn collect_inlay_hints_from_expr(
                 );
             }
         }
-        ast::Expr::Remote(h, t, _) | ast::Expr::BinOp(_, h, t, _) | ast::Expr::Send(h, t, _) => {
+        ast::Expr::BinOp(..) => {
+            for part in expr.binop_operands() {
+                collect_inlay_hints_from_expr(
+                    part,
+                    module,
+                    source,
+                    sm,
+                    project_modules,
+                    enclosing_span,
+                    out,
+                );
+            }
+        }
+        ast::Expr::Remote(h, t, _) | ast::Expr::Send(h, t, _) => {
             collect_inlay_hints_from_expr(
                 h,
                 module,

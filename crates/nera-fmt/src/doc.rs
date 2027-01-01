@@ -4,7 +4,7 @@
 //! for `IfBreak` (conditional content based on whether a group breaks).
 
 /// A document node in the pretty-printing algebra.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub enum Doc {
     /// Empty document.
     Nil,
@@ -47,6 +47,95 @@ pub enum Doc {
     LineComment(String),
     /// Prints nothing, but no enclosing group can render flat around it.
     BreakParent,
+}
+
+impl Clone for Doc {
+    fn clone(&self) -> Self {
+        enum Step<'a> {
+            Visit(&'a Doc),
+            Build(&'a Doc),
+        }
+        let mut pending = vec![Step::Visit(self)];
+        let mut copies = Vec::new();
+        while let Some(step) = pending.pop() {
+            match step {
+                Step::Visit(doc) => {
+                    pending.push(Step::Build(doc));
+                    match doc {
+                        Self::Concat(a, b) | Self::IfBreak(a, b) => {
+                            pending.extend([Step::Visit(b), Step::Visit(a)]);
+                        }
+                        Self::Group(inner) | Self::Nest(_, inner) | Self::ForceBreak(inner) => {
+                            pending.push(Step::Visit(inner));
+                        }
+                        Self::Fill(parts) | Self::BestOf(parts) => {
+                            pending.extend(parts.iter().rev().map(Step::Visit));
+                        }
+                        _ => {}
+                    }
+                }
+                Step::Build(doc) => {
+                    let mut pop = || Box::new(copies.pop().unwrap());
+                    let copy = match doc {
+                        Self::Nil => Self::Nil,
+                        Self::Text(text) => Self::Text(text.clone()),
+                        Self::Line => Self::Line,
+                        Self::HardLine => Self::HardLine,
+                        Self::LineComment(text) => Self::LineComment(text.clone()),
+                        Self::BreakParent => Self::BreakParent,
+                        Self::Concat(..) => {
+                            let right = pop();
+                            Self::Concat(pop(), right)
+                        }
+                        Self::IfBreak(..) => {
+                            let flat = pop();
+                            Self::IfBreak(pop(), flat)
+                        }
+                        Self::Group(_) => Self::Group(pop()),
+                        Self::Nest(indent, _) => Self::Nest(*indent, pop()),
+                        Self::ForceBreak(_) => Self::ForceBreak(pop()),
+                        Self::Fill(parts) => {
+                            Self::Fill(copies.split_off(copies.len() - parts.len()))
+                        }
+                        Self::BestOf(parts) => {
+                            Self::BestOf(copies.split_off(copies.len() - parts.len()))
+                        }
+                    };
+                    copies.push(copy);
+                }
+            }
+        }
+        copies.pop().unwrap()
+    }
+}
+
+impl Drop for Doc {
+    fn drop(&mut self) {
+        fn detach(doc: &mut Doc, pending: &mut Vec<Doc>) {
+            let mut take = |doc: &mut Doc| {
+                if !matches!(doc, Doc::Nil) {
+                    pending.push(std::mem::replace(doc, Doc::Nil));
+                }
+            };
+            match doc {
+                Doc::Concat(a, b) | Doc::IfBreak(a, b) => {
+                    take(b);
+                    take(a);
+                }
+                Doc::Group(inner) | Doc::Nest(_, inner) | Doc::ForceBreak(inner) => take(inner),
+                Doc::Fill(parts) | Doc::BestOf(parts) => pending.extend(parts.drain(..).rev()),
+                _ => {}
+            }
+        }
+
+        // A preserved operator layout may have a Group and a Nest per
+        // operand, even though rendering the document is itself iterative.
+        let mut pending = Vec::new();
+        detach(self, &mut pending);
+        while let Some(mut doc) = pending.pop() {
+            detach(&mut doc, &mut pending);
+        }
+    }
 }
 
 // ── Builder helpers ─────────────────────────────────────────────────
@@ -111,42 +200,44 @@ pub fn best_of(alternatives: Vec<Doc>) -> Doc {
 
 /// Returns true if the document can be rendered entirely on one line (no HardLine).
 pub fn can_flatten(doc: &Doc) -> bool {
-    match doc {
-        Doc::Nil | Doc::Text(_) | Doc::Line | Doc::LineComment(_) => true,
-        Doc::HardLine | Doc::BreakParent => false,
-        Doc::ForceBreak(_) => false,
-        Doc::Concat(a, b) => can_flatten(a) && can_flatten(b),
-        Doc::Group(inner) | Doc::Nest(_, inner) => can_flatten(inner),
-        Doc::IfBreak(_, flat_doc) => can_flatten(flat_doc),
-        Doc::Fill(parts) => parts.iter().all(can_flatten),
-        Doc::BestOf(alts) => alts.first().is_none_or(can_flatten),
+    let mut pending = vec![doc];
+    while let Some(doc) = pending.pop() {
+        match doc {
+            Doc::Nil | Doc::Text(_) | Doc::Line | Doc::LineComment(_) => {}
+            Doc::HardLine | Doc::BreakParent | Doc::ForceBreak(_) => return false,
+            Doc::Concat(a, b) => pending.extend([b.as_ref(), a.as_ref()]),
+            Doc::Group(inner) | Doc::Nest(_, inner) | Doc::IfBreak(_, inner) => pending.push(inner),
+            Doc::Fill(parts) => pending.extend(parts.iter().rev()),
+            Doc::BestOf(alts) => pending.extend(alts.first()),
+        }
     }
+    true
 }
 
 /// Returns true if the document holds a trailing comment.
 pub fn contains_line_comment(doc: &Doc) -> bool {
-    match doc {
-        Doc::LineComment(_) => true,
-        Doc::Nil | Doc::Text(_) | Doc::Line | Doc::HardLine | Doc::BreakParent => false,
-        Doc::Concat(a, b) => contains_line_comment(a) || contains_line_comment(b),
-        Doc::Group(inner) | Doc::Nest(_, inner) | Doc::ForceBreak(inner) => {
-            contains_line_comment(inner)
+    let mut pending = vec![doc];
+    while let Some(doc) = pending.pop() {
+        match doc {
+            Doc::LineComment(_) => return true,
+            Doc::Nil | Doc::Text(_) | Doc::Line | Doc::HardLine | Doc::BreakParent => {}
+            Doc::Concat(a, b) | Doc::IfBreak(a, b) => pending.extend([b.as_ref(), a.as_ref()]),
+            Doc::Group(inner) | Doc::Nest(_, inner) | Doc::ForceBreak(inner) => pending.push(inner),
+            Doc::Fill(parts) | Doc::BestOf(parts) => pending.extend(parts.iter().rev()),
         }
-        Doc::IfBreak(break_doc, flat_doc) => {
-            contains_line_comment(break_doc) || contains_line_comment(flat_doc)
-        }
-        Doc::Fill(parts) | Doc::BestOf(parts) => parts.iter().any(contains_line_comment),
     }
+    false
 }
 
 /// Wrap a document so it always renders in Break mode, regardless of the
 /// enclosing group. If the doc is a Group, the Group is stripped so that
 /// its content renders directly in Break mode (no flat attempt). Inner
 /// Groups still decide independently.
-pub fn force_break(doc: Doc) -> Doc {
-    match doc {
-        Doc::Group(inner) => Doc::ForceBreak(inner),
-        other => Doc::ForceBreak(Box::new(other)),
+pub fn force_break(mut doc: Doc) -> Doc {
+    if let Doc::Group(inner) = &mut doc {
+        Doc::ForceBreak(std::mem::replace(inner, Box::new(Doc::Nil)))
+    } else {
+        Doc::ForceBreak(Box::new(doc))
     }
 }
 

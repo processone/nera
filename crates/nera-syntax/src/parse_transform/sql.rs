@@ -643,7 +643,7 @@ impl Sql<'_> {
             .into_iter()
             .rev()
             .fold(Expr::Nil(span), |tail, item| {
-                Expr::Cons(Box::new(item), Box::new(tail), span)
+                Expr::Cons(item.into(), tail.into(), span)
             })
     }
 
@@ -652,7 +652,7 @@ impl Sql<'_> {
             .into_iter()
             .rev()
             .fold(Pattern::Nil(span), |tail, item| {
-                Pattern::Cons(Box::new(item), Box::new(tail), span)
+                Pattern::Cons(item.into(), tail.into(), span)
             })
     }
 

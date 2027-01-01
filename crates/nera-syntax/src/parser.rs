@@ -1539,66 +1539,77 @@ impl<'src> Parser<'src> {
     }
 
     /// Pratt parser with binding power `min_bp`.
-    fn parse_expr_bp(&mut self, min_bp: u8) -> Result<Expr, ParseError> {
-        let lhs_start = self.pos;
-        let (mut lhs, mut lhs_walk) = self.collect_annotations(Self::parse_unary)?;
-
-        loop {
-            if self.at_end() {
-                break;
-            }
-
-            // Try to get an infix operator from the current token.
-            let (op_info, right_bp) = match self.peek_infix_op() {
-                Some(info) => info,
-                None => break,
-            };
-
-            let left_bp = op_info.left_bp;
-            if left_bp < min_bp {
-                break;
-            }
-
-            // Consume the operator token(s).
-            let op_span = self.current_span();
-            let operator = self.stacktrace_span(self.pos);
-            self.advance();
-
-            let (rhs, rhs_walk) =
-                self.collect_annotations(|parser| parser.parse_expr_bp(right_bp))?;
-            let span = expr_span(&lhs).merge(expr_span(&rhs));
-            let anchor = match op_info.kind {
-                InfixKind::Match => lhs_walk.map_or_else(
-                    || self.first_pattern_annotation(lhs_start),
-                    |walk| walk.earliest,
-                ),
-                _ => operator,
-            };
-            let infix = OperationSpan {
-                expression: span,
-                anchor,
-            };
-
-            lhs = match op_info.kind {
-                InfixKind::BinOp(op) => Expr::BinOp(op, Box::new(lhs), Box::new(rhs), infix),
-                InfixKind::Send => Expr::Send(Box::new(lhs), Box::new(rhs), infix),
-                InfixKind::Match => {
-                    let pat = self.expr_to_pattern(lhs, op_span)?;
-                    Expr::Match(Box::new(pat), Box::new(rhs), infix)
-                }
-            };
-            if let Some(left) = lhs_walk {
-                let mut walk = AnnotationWalk::new(anchor);
-                walk.append(left);
-                if let Some(right) = rhs_walk {
-                    walk.append(right);
-                }
-                lhs_walk = Some(walk);
-            }
+    fn parse_expr_bp(&mut self, mut min_bp: u8) -> Result<Expr, ParseError> {
+        struct PendingInfix {
+            lhs: Expr,
+            lhs_walk: Option<AnnotationWalk>,
+            lhs_start: usize,
+            min_bp: u8,
+            kind: InfixKind,
+            op_span: Span,
+            operator: Span,
         }
 
-        self.record_annotations(lhs_walk);
-        Ok(lhs)
+        let mut pending = Vec::new();
+        let mut lhs_start = self.pos;
+        let (mut lhs, mut lhs_walk) = self.collect_annotations(Self::parse_unary)?;
+        loop {
+            if let Some((info, right_bp)) = self
+                .peek_infix_op()
+                .filter(|(info, _)| info.left_bp >= min_bp)
+            {
+                // A right-associative chain can suspend one left operand per
+                // operator. Keep those Pratt continuations off the call stack.
+                pending.push(PendingInfix {
+                    lhs,
+                    lhs_walk,
+                    lhs_start,
+                    min_bp,
+                    kind: info.kind,
+                    op_span: self.current_span(),
+                    operator: self.stacktrace_span(self.pos),
+                });
+                self.advance();
+                lhs_start = self.pos;
+                min_bp = right_bp;
+                (lhs, lhs_walk) = self.collect_annotations(Self::parse_unary)?;
+            } else if let Some(left) = pending.pop() {
+                let (rhs, rhs_walk) = (lhs, lhs_walk);
+                lhs_start = left.lhs_start;
+                min_bp = left.min_bp;
+                let span = expr_span(&left.lhs).merge(expr_span(&rhs));
+                let anchor = match left.kind {
+                    InfixKind::Match => left.lhs_walk.map_or_else(
+                        || self.first_pattern_annotation(lhs_start),
+                        |walk| walk.earliest,
+                    ),
+                    _ => left.operator,
+                };
+                let infix = OperationSpan {
+                    expression: span,
+                    anchor,
+                };
+                lhs = match left.kind {
+                    InfixKind::BinOp(op) => Expr::BinOp(op, left.lhs.into(), rhs.into(), infix),
+                    InfixKind::Send => Expr::Send(Box::new(left.lhs), Box::new(rhs), infix),
+                    InfixKind::Match => {
+                        let pat = self.expr_to_pattern(left.lhs, left.op_span)?;
+                        Expr::Match(Box::new(pat), Box::new(rhs), infix)
+                    }
+                };
+                lhs_walk = left.lhs_walk.map(|left| {
+                    let mut walk = AnnotationWalk::new(anchor);
+                    walk.append(left);
+                    if let Some(right) = rhs_walk {
+                        walk.append(right);
+                    }
+                    walk
+                });
+            } else {
+                self.record_annotations(lhs_walk);
+                return Ok(lhs);
+            }
+        }
     }
 
     fn parse_unary(&mut self) -> Result<Expr, ParseError> {
@@ -2356,7 +2367,7 @@ impl<'src> Parser<'src> {
         // Build nested Cons from right to left.
         let mut result = tail;
         for elem in elems.into_iter().rev() {
-            result = Expr::Cons(Box::new(elem), Box::new(result), span);
+            result = Expr::Cons(elem.into(), result.into(), span);
         }
         Ok(result)
     }
@@ -3000,7 +3011,7 @@ impl<'src> Parser<'src> {
 
         let mut result = tail;
         for elem in elems.into_iter().rev() {
-            result = Pattern::Cons(Box::new(elem), Box::new(result), span);
+            result = Pattern::Cons(elem.into(), result.into(), span);
         }
         Ok(result)
     }
@@ -3107,10 +3118,17 @@ impl<'src> Parser<'src> {
                     .collect();
                 Ok(Pattern::Tuple(pats?, span))
             }
-            Expr::Cons(head, tail, span) => {
-                let hp = self.expr_to_pattern(*head, err_span)?;
-                let tp = self.expr_to_pattern(*tail, err_span)?;
-                Ok(Pattern::Cons(Box::new(hp), Box::new(tp), span))
+            Expr::Cons(..) => {
+                let mut cells = Vec::new();
+                let mut rest = expr;
+                while let Expr::Cons(head, tail, span) = rest {
+                    cells.push((self.expr_to_pattern(head.into_inner(), err_span)?, span));
+                    rest = tail.into_inner();
+                }
+                let tail = self.expr_to_pattern(rest, err_span)?;
+                Ok(cells.into_iter().rev().fold(tail, |tail, (head, span)| {
+                    Pattern::Cons(head.into(), tail.into(), span)
+                }))
             }
             Expr::Binary(segments, span) => {
                 let pat_segments: Result<Vec<_>, _> = segments
@@ -3165,8 +3183,8 @@ impl<'src> Parser<'src> {
                 })
             }
             Expr::BinOp(BinOp::ListAppend, lhs, rhs, span) => {
-                let lhs_pat = self.expr_to_pattern(*lhs, err_span)?;
-                let rhs_pat = self.expr_to_pattern(*rhs, err_span)?;
+                let lhs_pat = self.expr_to_pattern(lhs.into_inner(), err_span)?;
+                let rhs_pat = self.expr_to_pattern(rhs.into_inner(), err_span)?;
                 Ok(self.concat_pattern(lhs_pat, rhs_pat, span.expression))
             }
             Expr::Match(lhs_pat, rhs_expr, span) => {

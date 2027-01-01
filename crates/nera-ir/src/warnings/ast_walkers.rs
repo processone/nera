@@ -31,9 +31,10 @@ pub(super) fn collect_pattern_bindings_with_spans(
                 collect_pattern_bindings_with_spans(p, bound);
             }
         }
-        ast::Pattern::Cons(h, t, _) => {
-            collect_pattern_bindings_with_spans(h, bound);
-            collect_pattern_bindings_with_spans(t, bound);
+        ast::Pattern::Cons(..) => {
+            for part in pat.list_parts() {
+                collect_pattern_bindings_with_spans(part, bound);
+            }
         }
         ast::Pattern::Match(p1, p2, _) => {
             collect_pattern_bindings_with_spans(p1, bound);
@@ -87,9 +88,10 @@ pub(crate) fn collect_pattern_bindings(pat: &ast::Pattern, bound: &mut HashSet<A
                 collect_pattern_bindings(p, bound);
             }
         }
-        ast::Pattern::Cons(h, t, _) => {
-            collect_pattern_bindings(h, bound);
-            collect_pattern_bindings(t, bound);
+        ast::Pattern::Cons(..) => {
+            for part in pat.list_parts() {
+                collect_pattern_bindings(part, bound);
+            }
         }
         ast::Pattern::Match(p1, p2, _) => {
             collect_pattern_bindings(p1, bound);
@@ -162,9 +164,12 @@ fn collect_pattern_refs_in_scope(
                 collect_pattern_refs_in_scope(pat, refs, scope);
             }
         }
-        ast::Pattern::Cons(left, right, _)
-        | ast::Pattern::Match(left, right, _)
-        | ast::Pattern::Concat(left, right, _) => {
+        ast::Pattern::Cons(..) => {
+            for part in pat.list_parts() {
+                collect_pattern_refs_in_scope(part, refs, scope);
+            }
+        }
+        ast::Pattern::Match(left, right, _) | ast::Pattern::Concat(left, right, _) => {
             collect_pattern_refs_in_scope(left, refs, scope);
             collect_pattern_refs_in_scope(right, refs, scope);
         }
@@ -257,9 +262,10 @@ fn collect_refs(expr: &ast::Expr, refs: &mut HashSet<AtomId>, scoping: RefScopin
             collect_refs(h, refs, scoping);
             collect_refs(t, refs, scoping);
         }
-        ast::Expr::BinOp(_, l, r, _) => {
-            collect_refs(l, refs, scoping);
-            collect_refs(r, refs, scoping);
+        ast::Expr::BinOp(..) => {
+            for part in expr.binop_operands() {
+                collect_refs(part, refs, scoping);
+            }
         }
         ast::Expr::UnaryOp(_, e, _) | ast::Expr::Throw(e, _) | ast::Expr::Catch(e, _) => {
             collect_refs(e, refs, scoping);
@@ -586,9 +592,10 @@ pub(super) fn collect_pattern_var_ids(pat: &Pattern, ids: &mut Vec<AtomId>) {
                 collect_pattern_var_ids(p, ids);
             }
         }
-        Pattern::Cons(h, t, _) => {
-            collect_pattern_var_ids(h, ids);
-            collect_pattern_var_ids(t, ids);
+        Pattern::Cons(..) => {
+            for part in pat.list_parts() {
+                collect_pattern_var_ids(part, ids);
+            }
         }
         Pattern::Match(p1, p2, _) => {
             collect_pattern_var_ids(p1, ids);

@@ -927,28 +927,7 @@ impl<'src> Formatter<'src> {
                 let function = self.format_remote_component(function, false);
                 concat_all(vec![module, text(":"), function])
             }
-            Expr::BinOp(op, lhs, rhs, span) => {
-                if let Some((first, rest)) = Self::collect_binop_chain(expr) {
-                    self.format_binop_chain(*op, first, &rest)
-                } else {
-                    let op_str = binop_str(*op);
-                    let (lhs_prec, rhs_prec) = operand_precedences(*op);
-                    let lhs_doc = self.format_binop_child(lhs, lhs_prec);
-                    let indent = self.config.indent_size as i32;
-                    let separator = self.binop_separator(lhs, span.anchor, rhs, op_str);
-                    let rhs_doc = self.format_binop_child(rhs, rhs_prec);
-                    if let Some(separator) = separator {
-                        concat(lhs_doc, nest(indent, concat(separator, rhs_doc)))
-                    } else {
-                        group(concat_all(vec![
-                            lhs_doc,
-                            text(" "),
-                            text(op_str),
-                            nest(indent, concat(line(), rhs_doc)),
-                        ]))
-                    }
-                }
-            }
+            Expr::BinOp(..) => self.format_binop_tree(expr),
             Expr::UnaryOp(op, operand, span) => {
                 let op_str = match op {
                     UnaryOp::Pos => "+",
@@ -1385,25 +1364,6 @@ impl<'src> Formatter<'src> {
         }
     }
 
-    /// Format a child expression of a binary operator, wrapping it in
-    /// parentheses when its own precedence is lower than the parent operator.
-    /// This prevents `(A =:= B) and (C =:= D)` from being emitted as
-    /// `A =:= B and C =:= D` (which re-parses with different grouping).
-    fn format_binop_child(&mut self, child: &Expr, parent_prec: u8) -> Doc {
-        let needs_grouping = match child {
-            Expr::BinOp(child_op, _, _, _) => binop_precedence(*child_op) < parent_prec,
-            // These bind more weakly than every binary operator, including
-            // when they occur at either end of a flattened operator chain.
-            Expr::Match(..) | Expr::Send(..) | Expr::Catch(..) => true,
-            _ => false,
-        };
-        if needs_grouping {
-            concat_all(vec![text("("), self.format_expr(child), text(")")])
-        } else {
-            self.format_expr(child)
-        }
-    }
-
     /// Format the expression before a map update's `#{` (`map` true) or a
     /// record update's or access's `#name`. The parser drops the parentheses
     /// a base was written with, but erlc accepts only a primary expression or
@@ -1565,26 +1525,122 @@ impl<'src> Formatter<'src> {
         .then(|| self.commented_separator(left_end, operator, right_start, spelling))
     }
 
-    /// Broken chains align their continuations without moving comments across operators.
-    fn format_binop_chain(&mut self, op: BinOp, first: &Expr, rest: &[(Span, &Expr)]) -> Doc {
-        let op_str = binop_str(op);
-        let (lhs_prec, rhs_prec) = operand_precedences(op);
-        let mut parts = vec![self.format_binop_child(first, lhs_prec)];
-        let mut previous = first;
-        for (index, &(operator, operand)) in rest.iter().enumerate() {
-            parts.push(
-                self.binop_separator(previous, operator, operand, op_str)
-                    .unwrap_or_else(|| concat(line(), text(format!("{op_str} ")))),
-            );
-            let min_prec = if lhs_prec > rhs_prec && index + 1 < rest.len() {
-                lhs_prec
-            } else {
-                rhs_prec
-            };
-            parts.push(self.format_binop_child(operand, min_prec));
-            previous = operand;
+    fn format_binop_tree(&mut self, expr: &Expr) -> Doc {
+        enum Step<'a> {
+            Inner(&'a Expr),
+            Child(&'a Expr, u8),
+            EndChild {
+                before: Doc,
+                end: usize,
+                parens: bool,
+            },
+            Separator(&'a Expr, Span, &'a Expr, &'static str, bool),
+            Nested(&'static str),
+            Chain(usize),
         }
-        group(concat_all(parts))
+        let mut pending = vec![Step::Inner(expr)];
+        let mut docs = Vec::new();
+        while let Some(step) = pending.pop() {
+            match step {
+                Step::Inner(expr) => {
+                    let Expr::BinOp(op, lhs, rhs, span) = expr else {
+                        unreachable!()
+                    };
+                    let spelling = binop_str(*op);
+                    let (lhs_prec, rhs_prec) = operand_precedences(*op);
+                    if let Some((first, rest)) = Self::collect_binop_chain(expr) {
+                        pending.push(Step::Chain(1 + 2 * rest.len()));
+                        for (index, &(op_span, operand)) in rest.iter().enumerate().rev() {
+                            let previous = if index == 0 { first } else { rest[index - 1].1 };
+                            let prec = if lhs_prec > rhs_prec && index + 1 < rest.len() {
+                                lhs_prec
+                            } else {
+                                rhs_prec
+                            };
+                            pending.push(Step::Child(operand, prec));
+                            pending
+                                .push(Step::Separator(previous, op_span, operand, spelling, true));
+                        }
+                        pending.push(Step::Child(first, lhs_prec));
+                    } else {
+                        pending.extend([
+                            Step::Nested(spelling),
+                            Step::Child(rhs, rhs_prec),
+                            Step::Separator(lhs, span.anchor, rhs, spelling, false),
+                            Step::Child(lhs, lhs_prec),
+                        ]);
+                    }
+                }
+                Step::Child(child, parent_prec) => {
+                    // Match, send and catch bind more weakly than every binary operator.
+                    let parens = match child {
+                        Expr::BinOp(op, ..) => binop_precedence(*op) < parent_prec,
+                        Expr::Match(..) | Expr::Send(..) | Expr::Catch(..) => true,
+                        _ => false,
+                    };
+                    if matches!(child, Expr::BinOp(..)) {
+                        // Match format_expr's comment boundaries without recurring
+                        // into another binary operator on the native stack.
+                        let span = child.span();
+                        let before = self.take_trailing_before(span.start);
+                        self.enclosing_ends.push(span.end);
+                        pending.push(Step::EndChild {
+                            before,
+                            end: span.end,
+                            parens,
+                        });
+                        pending.push(Step::Inner(child));
+                    } else {
+                        let doc = self.format_expr(child);
+                        docs.push(Some(binop_parentheses(doc, parens)));
+                    }
+                }
+                Step::EndChild {
+                    before,
+                    end,
+                    parens,
+                } => {
+                    let inner = docs.pop().unwrap().unwrap();
+                    self.enclosing_ends.pop();
+                    let after = self.take_trailing_after(end);
+                    docs.push(Some(binop_parentheses(
+                        concat(before, concat(inner, after)),
+                        parens,
+                    )));
+                }
+                Step::Separator(lhs, span, rhs, spelling, flat_chain) => {
+                    let doc = self.binop_separator(lhs, span, rhs, spelling).or_else(|| {
+                        flat_chain.then(|| concat(line(), text(format!("{spelling} "))))
+                    });
+                    docs.push(doc);
+                }
+                Step::Nested(spelling) => {
+                    let rhs = docs.pop().unwrap().unwrap();
+                    let separator = docs.pop().unwrap();
+                    let lhs = docs.pop().unwrap().unwrap();
+                    let indent = self.config.indent_size as i32;
+                    let doc = if let Some(separator) = separator {
+                        concat(lhs, nest(indent, concat(separator, rhs)))
+                    } else {
+                        group(concat_all(vec![
+                            lhs,
+                            text(" "),
+                            text(spelling),
+                            nest(indent, concat(line(), rhs)),
+                        ]))
+                    };
+                    docs.push(Some(doc));
+                }
+                Step::Chain(count) => {
+                    let chain = docs
+                        .drain(docs.len() - count..)
+                        .map(Option::unwrap)
+                        .collect();
+                    docs.push(Some(group(concat_all(chain))));
+                }
+            }
+        }
+        docs.pop().unwrap().unwrap()
     }
 
     fn format_list_expr(&mut self, head: &Expr, tail: &Expr, end: usize) -> Doc {
@@ -2608,6 +2664,14 @@ fn needs_parens_in_bin_segment(expr: &Expr) -> bool {
             | Expr::Nil(_)
             | Expr::Variable(_, _)
     )
+}
+
+fn binop_parentheses(doc: Doc, needed: bool) -> Doc {
+    if needed {
+        concat_all(vec![text("("), doc, text(")")])
+    } else {
+        doc
+    }
 }
 
 fn binop_str(op: BinOp) -> &'static str {

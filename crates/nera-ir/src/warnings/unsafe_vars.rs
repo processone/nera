@@ -154,22 +154,48 @@ fn collect_unsafe_from_expr(
     scope: &HashSet<AtomId>,
 ) -> Vec<(AtomId, &'static str, Span)> {
     match expr {
-        ast::Expr::BinOp(op @ (ast::BinOp::Andalso | ast::BinOp::Orelse), lhs, rhs, span) => {
-            let construct = if *op == ast::BinOp::Andalso {
-                "andalso"
-            } else {
-                "orelse"
-            };
-            let mut input_scope = scope.clone();
-            collect_exported_bindings(lhs, &mut input_scope);
-            let mut bindings = HashSet::new();
-            collect_possible_bindings(rhs, &mut bindings);
-            let mut unsafe_vars = collect_unsafe_from_expr(lhs, scope);
-            unsafe_vars.extend(
-                bindings
-                    .difference(&input_scope)
-                    .map(|id| (*id, construct, span.expression)),
-            );
+        ast::Expr::BinOp(..) => {
+            enum Step<'a> {
+                Visit(&'a ast::Expr),
+                Conditional(ast::BinOp, &'a ast::Expr, &'a ast::Expr, Span),
+            }
+            let mut pending = vec![Step::Visit(expr)];
+            let mut unsafe_vars = Vec::new();
+            while let Some(step) = pending.pop() {
+                match step {
+                    Step::Visit(ast::Expr::BinOp(
+                        op @ (ast::BinOp::Andalso | ast::BinOp::Orelse),
+                        lhs,
+                        rhs,
+                        span,
+                    )) => {
+                        pending.push(Step::Conditional(*op, lhs, rhs, span.expression));
+                        pending.push(Step::Visit(lhs));
+                    }
+                    Step::Visit(ast::Expr::BinOp(_, lhs, rhs, _)) => {
+                        pending.extend([Step::Visit(rhs), Step::Visit(lhs)]);
+                    }
+                    Step::Visit(operand) => {
+                        unsafe_vars.extend(collect_unsafe_from_expr(operand, scope))
+                    }
+                    Step::Conditional(op, lhs, rhs, span) => {
+                        let construct = if op == ast::BinOp::Andalso {
+                            "andalso"
+                        } else {
+                            "orelse"
+                        };
+                        let mut input_scope = scope.clone();
+                        collect_exported_bindings(lhs, &mut input_scope);
+                        let mut bindings = HashSet::new();
+                        collect_possible_bindings(rhs, &mut bindings);
+                        unsafe_vars.extend(
+                            bindings
+                                .difference(&input_scope)
+                                .map(|id| (*id, construct, span)),
+                        );
+                    }
+                }
+            }
             unsafe_vars
         }
 
@@ -196,9 +222,7 @@ fn collect_unsafe_from_expr(
             .list_parts()
             .flat_map(|part| collect_unsafe_from_expr(part, scope))
             .collect(),
-        ast::Expr::Remote(lhs, rhs, _)
-        | ast::Expr::Send(lhs, rhs, _)
-        | ast::Expr::BinOp(_, lhs, rhs, _) => {
+        ast::Expr::Remote(lhs, rhs, _) | ast::Expr::Send(lhs, rhs, _) => {
             let mut unsafe_vars = collect_unsafe_from_expr(lhs, scope);
             unsafe_vars.extend(collect_unsafe_from_expr(rhs, scope));
             unsafe_vars
@@ -599,26 +623,52 @@ fn check_unsafe_in_subexprs(
                 check_unsafe_in_subexprs(e, scope, atom_names, diagnostics);
             }
         }
-        ast::Expr::BinOp(ast::BinOp::Andalso | ast::BinOp::Orelse, lhs, rhs, _) => {
-            check_unsafe_in_subexprs(lhs, scope, atom_names, diagnostics);
-            let mut refs = HashSet::new();
-            collect_enclosing_refs(rhs, &mut refs);
-            report_unsafe_refs(
-                &collect_unsafe_from_expr(lhs, scope),
-                &refs,
-                atom_names,
-                diagnostics,
-            );
-            let mut input_scope = scope.clone();
-            collect_exported_bindings(lhs, &mut input_scope);
-            check_unsafe_in_subexprs(rhs, &input_scope, atom_names, diagnostics);
+        ast::Expr::BinOp(..) => {
+            use std::{borrow::Cow, rc::Rc};
+            type Scope<'a> = Rc<Cow<'a, HashSet<AtomId>>>;
+            enum Step<'a> {
+                Visit(&'a ast::Expr, Scope<'a>),
+                Conditional(&'a ast::Expr, &'a ast::Expr, Scope<'a>),
+            }
+            let mut pending = vec![Step::Visit(expr, Rc::new(Cow::Borrowed(scope)))];
+            while let Some(step) = pending.pop() {
+                match step {
+                    Step::Visit(
+                        ast::Expr::BinOp(ast::BinOp::Andalso | ast::BinOp::Orelse, lhs, rhs, _),
+                        scope,
+                    ) => {
+                        pending.push(Step::Conditional(lhs, rhs, scope.clone()));
+                        pending.push(Step::Visit(lhs, scope));
+                    }
+                    Step::Visit(ast::Expr::BinOp(_, lhs, rhs, _), scope) => {
+                        pending.push(Step::Visit(rhs, scope.clone()));
+                        pending.push(Step::Visit(lhs, scope));
+                    }
+                    Step::Visit(operand, scope) => {
+                        check_unsafe_in_subexprs(operand, &scope, atom_names, diagnostics)
+                    }
+                    Step::Conditional(lhs, rhs, scope) => {
+                        let mut refs = HashSet::new();
+                        collect_enclosing_refs(rhs, &mut refs);
+                        report_unsafe_refs(
+                            &collect_unsafe_from_expr(lhs, &scope),
+                            &refs,
+                            atom_names,
+                            diagnostics,
+                        );
+                        let mut input_scope = (**scope).clone();
+                        collect_exported_bindings(lhs, &mut input_scope);
+                        pending.push(Step::Visit(rhs, Rc::new(Cow::Owned(input_scope))));
+                    }
+                }
+            }
         }
         ast::Expr::Cons(..) => {
             for part in expr.list_parts() {
                 check_unsafe_in_subexprs(part, scope, atom_names, diagnostics);
             }
         }
-        ast::Expr::Remote(h, t, _) | ast::Expr::Send(h, t, _) | ast::Expr::BinOp(_, h, t, _) => {
+        ast::Expr::Remote(h, t, _) | ast::Expr::Send(h, t, _) => {
             check_unsafe_in_subexprs(h, scope, atom_names, diagnostics);
             check_unsafe_in_subexprs(t, scope, atom_names, diagnostics);
         }

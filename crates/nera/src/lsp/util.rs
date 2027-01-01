@@ -208,9 +208,12 @@ pub(crate) fn collect_pattern_bindings(
                 collect_pattern_bindings(p, source, bindings);
             }
         }
-        ast::Pattern::Cons(h, t, _)
-        | ast::Pattern::Match(h, t, _)
-        | ast::Pattern::Concat(h, t, _) => {
+        ast::Pattern::Cons(..) => {
+            for part in pat.list_parts() {
+                collect_pattern_bindings(part, source, bindings);
+            }
+        }
+        ast::Pattern::Match(h, t, _) | ast::Pattern::Concat(h, t, _) => {
             collect_pattern_bindings(h, source, bindings);
             collect_pattern_bindings(t, source, bindings);
         }
