@@ -277,6 +277,19 @@ pub struct SocketEntry {
     /// Traffic counters behind `inet:getstat`. Relaxed: they are read for
     /// reporting only and order nothing.
     pub stats: SocketStats,
+    /// A peer reset the reactor's send consumed while a receive waited beside
+    /// it: a write clears the kernel's pending error, so the receive would
+    /// read an end of stream. The receive answers the reset once its queued
+    /// bytes are read. See `passive_read::closed_or_reset`.
+    ///
+    /// `RESET_WRITING` is set before the write and cleared after it, so a
+    /// reader that reaches the end of stream between the write and the
+    /// publication of its result waits for the verdict (`take_reset`).
+    #[cfg(mio_supported)]
+    pub(crate) reset_state: std::sync::atomic::AtomicU8,
+    /// How many times a reader found a write in progress and waited for it.
+    #[cfg(all(test, mio_supported))]
+    pub(crate) reset_waits: std::sync::atomic::AtomicUsize,
     // Serializes Winsock reads across the active and passive paths, including
     // handing any bytes won by a cancelled read back to the next reader.
     #[cfg(windows)]
@@ -373,6 +386,10 @@ impl SocketEntry {
                 ..SocketOpts::default()
             }),
             stats: SocketStats::default(),
+            #[cfg(mio_supported)]
+            reset_state: std::sync::atomic::AtomicU8::new(0),
+            #[cfg(all(test, mio_supported))]
+            reset_waits: std::sync::atomic::AtomicUsize::new(0),
             #[cfg(windows)]
             windows_read: Mutex::new(()),
             send_turn: Mutex::new(()),
@@ -712,13 +729,62 @@ pub(crate) fn report_local_close(
     }
 }
 
-/// The peer reset a closing socket before its parked receive saw it, if any.
+#[cfg(mio_supported)]
+const RESET_WRITING: u8 = 1;
+#[cfg(mio_supported)]
+const RESET_TAKEN: u8 = 2;
+
+#[cfg(mio_supported)]
+impl SocketEntry {
+    /// A send is about to write: a reset it consumes is not yet published.
+    pub(crate) fn reset_writing(&self) {
+        self.reset_state
+            .fetch_or(RESET_WRITING, std::sync::atomic::Ordering::AcqRel);
+    }
+
+    /// The write ended; `consumed` keeps the reset it cleared for the receive.
+    pub(crate) fn reset_written(&self, consumed: bool) {
+        use std::sync::atomic::Ordering::AcqRel;
+        if consumed {
+            self.reset_state.fetch_or(RESET_TAKEN, AcqRel);
+        }
+        self.reset_state.fetch_and(!RESET_WRITING, AcqRel);
+    }
+
+    /// Takes the kept reset once, after any write in progress publishes.
+    pub(crate) fn take_reset(&self) -> bool {
+        use std::sync::atomic::Ordering::{AcqRel, Acquire};
+        loop {
+            let state = self.reset_state.load(Acquire);
+            if state & RESET_WRITING != 0 {
+                #[cfg(test)]
+                self.reset_waits
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                std::thread::yield_now();
+            } else if state & RESET_TAKEN == 0 {
+                return false;
+            } else if self
+                .reset_state
+                .compare_exchange(state, state & !RESET_TAKEN, AcqRel, Acquire)
+                .is_ok()
+            {
+                return true;
+            }
+        }
+    }
+}
+
+/// The peer reset a closing socket before its parked receive saw it, if any,
+/// including one a send beside the receive consumed (`reset_state`).
 ///
 /// A close can reach the reactor ahead of the readiness event for a reset that is already
 /// in the kernel, so waking the parked receive with `closed` would hide a reset BEAM reports.
 /// The pending socket error is read here, from the entry the reactor still holds.
 #[cfg(mio_supported)]
 pub(crate) fn pending_peer_reset(entry: &SocketEntry) -> Option<io::Error> {
+    if entry.take_reset() {
+        return Some(io::ErrorKind::ConnectionReset.into());
+    }
     match &entry.socket {
         Socket::Stream(stream) => match stream.take_error() {
             Ok(Some(error)) if error.kind() == io::ErrorKind::ConnectionReset => Some(error),
@@ -726,6 +792,17 @@ pub(crate) fn pending_peer_reset(entry: &SocketEntry) -> Option<io::Error> {
         },
         Socket::Listener(_) => None,
     }
+}
+
+/// Whether `result` is the end of stream a send's consumed reset left behind
+/// (see `reset_state`), taking the flag once. An exact receive reports its end
+/// of stream as `UnexpectedEof`; any other error is its own answer.
+#[cfg(mio_supported)]
+pub(crate) fn consumed_reset(entry: &SocketEntry, result: &crate::process::IoResult) -> bool {
+    use crate::process::IoResult;
+    let end = matches!(result, IoResult::Closed)
+        || matches!(result, IoResult::Err(e) if e.kind() == io::ErrorKind::UnexpectedEof);
+    end && entry.take_reset()
 }
 
 pub(crate) fn get_entry(handle: SocketHandle) -> Option<Arc<SocketEntry>> {
@@ -1274,6 +1351,13 @@ fn recv_entry(
         }
         let buffered = drain_recv_buffer(&opts, dest, packet);
         if buffered == 0 && opts.active_read_ended {
+            drop(opts);
+            // The active reader met the end first, so a reset a send's write
+            // consumed is still this receive's answer, before the end.
+            #[cfg(mio_supported)]
+            if entry.take_reset() {
+                return Err(io::ErrorKind::ConnectionReset.into());
+            }
             return Ok(0);
         }
         // After a read shutdown the bytes already taken from the kernel are
@@ -1295,6 +1379,13 @@ fn recv_entry(
     };
     #[cfg(windows)]
     let read = windows::read_now(stream, dest);
+    // The end of the stream a send's write consumed a reset for is that reset,
+    // decided on this held entry before any close, so the receive answers it as
+    // the kernel's own read would, and the next one finds the closed end.
+    #[cfg(mio_supported)]
+    if matches!(read, Ok(0)) && entry.take_reset() {
+        return Err(io::ErrorKind::ConnectionReset.into());
+    }
     if let Ok(n) = read {
         entry.stats.received(n);
     }

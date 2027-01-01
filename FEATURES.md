@@ -487,9 +487,9 @@ scheduler alive until registration completes or fails. This includes active
 TCP registration before any readiness event exists. Locally closing a Mio
 TCP socket wakes a pending exact-length receive or backpressured send with
 `{error, closed}` without waiting for the peer to close. A passive receive
-waiting there returns `{error, eintr}` when a newer call on the same socket,
-another `gen_tcp:recv` or a send that has to wait, takes its place; the bytes
-it had read stay on the socket, ahead of later data, for the next receive.
+waiting there returns `{error, eintr}` when another `gen_tcp:recv` on the same
+socket takes its place; the bytes it had read stay on the socket, ahead of
+later data, for the next receive.
 OTP refuses the newer receive with `{error, ealready}` instead. A newer
 receive that comes while the earlier one is reading waits for that read to
 end without holding a scheduler thread: the earlier receive returns what the
@@ -498,7 +498,11 @@ timeout, or one that has already ended, it returns `{error, timeout}` at once
 instead and leaves a receive waiting there in its place. One whose timeout
 ends while it waits returns `{error, timeout}` then, reading nothing, and
 leaves the earlier receive reading. A local close while it waits returns
-`{error, closed}`.
+`{error, closed}`. A send that has to wait and a receive on the same
+socket wait side by side, whichever came first, as on OTP: the receive gets
+the peer's bytes at once while the send waits for the peer to read. A
+`send_timeout` or a close answers each waiting send on its own, and the exit
+of its process cancels it.
 
 ### file module
 

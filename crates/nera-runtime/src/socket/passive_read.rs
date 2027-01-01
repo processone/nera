@@ -631,7 +631,17 @@ pub(crate) fn read(handle: SocketHandle, entry: &SocketEntry, receive: &mut Rece
     );
     receive.late = late;
     match result {
-        Some(result) if met_end => Progress::Done(super::report_local_close(handle, result)),
+        // The end of stream is the answer, unless a send beside the receive
+        // consumed the reset that ended the stream: then the receive answers
+        // the reset, as it would have read it.
+        Some(result) if met_end => {
+            let result = super::report_local_close(handle, result);
+            Progress::Done(if super::consumed_reset(entry, &result) {
+                IoResult::Err(ErrorKind::ConnectionReset.into())
+            } else {
+                result
+            })
+        }
         Some(result) => Progress::Done(closed_or_reset(
             handle,
             entry,
@@ -663,10 +673,14 @@ fn queued(entry: &SocketEntry) -> usize {
 /// waiting behind them is its answer, as a read would report it; bytes that
 /// came later are left on the socket.
 fn end_or_error(handle: SocketHandle) -> std::io::Result<usize> {
-    let (_, stream) = super::get_stream_entry(handle)?;
+    let (entry, stream) = super::get_stream_entry(handle)?;
     loop {
         match stream.peek(&mut [0; 1]) {
             Err(error) if error.kind() == ErrorKind::Interrupted => continue,
+            // A reset a send consumed is this end of stream's answer, decided
+            // on the held entry before the parser's peer-end close, as in a
+            // read.
+            Ok(0) if entry.take_reset() => return Err(ErrorKind::ConnectionReset.into()),
             Ok(0) => return Ok(0),
             Ok(_) => return Err(ErrorKind::WouldBlock.into()),
             Err(error) => return Err(error),
@@ -683,6 +697,11 @@ pub(crate) fn closed_or_reset(
     result: IoResult,
 ) -> IoResult {
     match result {
+        // The end of stream behind the queued bytes is the reset a send beside
+        // the receive consumed, the answer the receive alone would have read.
+        IoResult::Closed | IoResult::Err(_) if super::consumed_reset(entry, &result) => {
+            IoResult::Err(ErrorKind::ConnectionReset.into())
+        }
         IoResult::Closed if super::get_entry(handle).is_none() => {
             super::pending_peer_reset(entry).map_or(IoResult::Closed, IoResult::Err)
         }
@@ -730,9 +749,10 @@ pub(crate) fn resume(
                 receive
             }
             // A newer receive took the slot, with this prefix, or took this
-            // call's place in the wait for it, or a parked send took the
-            // readiness wait. A signalled receive has no wait left at the
-            // reactor, so nothing else answers it.
+            // call's place in the wait for it. A parked send leaves the
+            // receive's wait beside its own, so it never ends one. A
+            // signalled receive has no wait left at the reactor, so nothing
+            // else answers it.
             other => {
                 opts.receive = other;
                 drop(opts);
@@ -1581,6 +1601,50 @@ mod tests {
         super::super::remove(socket);
     }
 
+    // Goal (review of the parked-send change): a late receive that reaches the
+    // end of its stream behind a reset a send consumed answers the reset, on a
+    // line and an exact read, before any close; the next receive meets the end.
+    #[test]
+    fn a_late_receive_answers_a_consumed_reset_before_closing() {
+        for kind in [ReceiveKind::Line, ReceiveKind::Exact(10)] {
+            let Some((socket, mut peer)) = pair(
+                "socket::passive_read::tests::a_late_receive_answers_a_consumed_reset_before_closing",
+            ) else {
+                return;
+            };
+            let entry = entry(socket);
+            peer.write_all(b"tial").unwrap();
+            drop(peer);
+            settle();
+            entry.reset_written(true);
+            let mut parked = receive(kind, b"par", Some(Instant::now()));
+            assert!(matches!(
+                read_now(socket, &mut parked),
+                Progress::Done(IoResult::Err(ref e)) if e.kind() == ErrorKind::ConnectionReset
+            ));
+            assert!(
+                super::super::get_entry(socket).is_some(),
+                "the reset left the socket open"
+            );
+            let mut next = Vec::new();
+            assert!(matches!(
+                super::super::try_receive(
+                    socket,
+                    ReceiveKind::Available,
+                    &mut next,
+                    None,
+                    false,
+                    ReadPath::Inline
+                ),
+                Some(IoResult::Closed)
+            ));
+            assert!(
+                super::super::get_entry(socket).is_none(),
+                "the end of the stream closed it"
+            );
+        }
+    }
+
     #[test]
     fn line_receive_waits_for_the_terminator() {
         let Some((socket, mut peer)) =
@@ -2006,6 +2070,199 @@ mod tests {
         super::super::remove(socket);
         assert!(matches!(closed_or_reset(socket, &entry, IoResult::Closed),
             IoResult::Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset));
+    }
+
+    // Goal: a reset that a send beside the receive consumed is the receive's
+    // answer once the bytes queued before it are read, and only once.
+    #[test]
+    fn a_reset_a_send_consumed_is_answered_after_the_queued_bytes() {
+        use std::io::Write;
+        let Some((socket, mut peer)) = pair(
+            "socket::passive_read::tests::a_reset_a_send_consumed_is_answered_after_the_queued_bytes",
+        ) else {
+            return;
+        };
+        let entry = entry(socket);
+        peer.write_all(b"ab").unwrap();
+        drop(peer);
+        settle();
+        entry.reset_written(true);
+        let mut parked = receive(ReceiveKind::Available, b"", None);
+        assert!(matches!(read(socket, &entry, &mut parked),
+            Progress::Done(IoResult::OkBytes(bytes)) if bytes == b"ab"));
+        let mut parked = receive(ReceiveKind::Available, b"", None);
+        assert!(matches!(read(socket, &entry, &mut parked),
+            Progress::Done(IoResult::Err(e)) if e.kind() == std::io::ErrorKind::ConnectionReset));
+        let mut parked = receive(ReceiveKind::Available, b"", None);
+        assert!(
+            matches!(
+                read(socket, &entry, &mut parked),
+                Progress::Done(IoResult::Closed)
+            ),
+            "the reset is answered once"
+        );
+    }
+
+    // Goal: the reset a send consumed is the answer of an exact receive too,
+    // and of a signalled worker's read of the same socket; it is taken once.
+    #[test]
+    fn a_consumed_reset_is_an_exact_receives_answer() {
+        let Some((socket, peer)) =
+            pair("socket::passive_read::tests::a_consumed_reset_is_an_exact_receives_answer")
+        else {
+            return;
+        };
+        let entry = entry(socket);
+        drop(peer);
+        settle();
+        entry.reset_written(true);
+        let mut parked = receive(ReceiveKind::Exact(4), b"ab", None);
+        assert!(matches!(read(socket, &entry, &mut parked),
+            Progress::Done(IoResult::Err(e)) if e.kind() == std::io::ErrorKind::ConnectionReset));
+        let mut parked = receive(ReceiveKind::Exact(4), b"ab", None);
+        assert!(
+            matches!(
+                read(socket, &entry, &mut parked),
+                Progress::Done(IoResult::Closed)
+            ),
+            "the reset is answered once"
+        );
+    }
+
+    // Goal (review of the parked-send change): a reset a send consumed is the
+    // answer of the next real receive after a short read, of the reactor's own
+    // read, and of a line or exact read, each taking it once. As a kernel
+    // reset does, it leaves the socket open: the end of the stream follows on
+    // the receive after it and closes the socket then.
+    #[test]
+    fn a_consumed_reset_is_the_answer_of_the_next_inline_and_reactor_reads() {
+        for path in [ReadPath::Inline, ReadPath::Resumed] {
+            for (kind, queued) in [
+                (ReceiveKind::Available, &b"ab"[..]),
+                (ReceiveKind::Exact(2), b"ab"),
+                (ReceiveKind::Line, b"ab\n"),
+            ] {
+                let Some((socket, mut peer)) = pair("socket::passive_read::tests::a_consumed_reset_is_the_answer_of_the_next_inline_and_reactor_reads") else {
+                    return;
+                };
+                let entry = entry(socket);
+                peer.write_all(queued).unwrap();
+                drop(peer);
+                settle();
+                entry.reset_written(true);
+                let mut buf = Vec::new();
+                let first = crate::socket::try_receive(socket, kind, &mut buf, None, false, path);
+                assert!(
+                    matches!(first, Some(IoResult::OkBytes(ref bytes)) if bytes == queued),
+                    "the queued bytes come first"
+                );
+                let reset = crate::socket::try_receive(socket, kind, &mut buf, None, false, path);
+                assert!(
+                    matches!(reset, Some(IoResult::Err(ref e)) if e.kind() == std::io::ErrorKind::ConnectionReset)
+                );
+                assert!(
+                    crate::socket::get_entry(socket).is_some(),
+                    "the reset leaves the socket open"
+                );
+                let end = crate::socket::try_receive(socket, kind, &mut buf, None, false, path);
+                assert!(
+                    matches!(end, Some(IoResult::Closed) | Some(IoResult::Err(_))),
+                    "the end of the stream follows"
+                );
+                assert!(
+                    crate::socket::get_entry(socket).is_none(),
+                    "and closes the socket"
+                );
+                crate::socket::remove(socket);
+            }
+        }
+    }
+
+    // Goal (review of the rebase onto main): an active reader that met the end
+    // first must not hide a reset a send's write consumed; the receive answers
+    // it before the end, whichever read path takes it.
+    #[test]
+    fn an_ended_active_reader_does_not_hide_a_consumed_reset() {
+        for path in [ReadPath::Inline, ReadPath::Resumed] {
+            for kind in [
+                ReceiveKind::Available,
+                ReceiveKind::Exact(2),
+                ReceiveKind::Line,
+            ] {
+                let Some((socket, _peer)) = pair("socket::passive_read::tests::an_ended_active_reader_does_not_hide_a_consumed_reset") else {
+                    return;
+                };
+                let entry = entry(socket);
+                entry.opts.lock().active_read_ended = true;
+                entry.reset_written(true);
+                let mut buf = Vec::new();
+                let reset = crate::socket::try_receive(socket, kind, &mut buf, None, false, path);
+                assert!(
+                    matches!(reset, Some(IoResult::Err(ref e)) if e.kind() == std::io::ErrorKind::ConnectionReset),
+                    "the reset comes before the end"
+                );
+                assert!(
+                    crate::socket::get_entry(socket).is_some(),
+                    "the reset leaves the socket open"
+                );
+                let end = crate::socket::try_receive(socket, kind, &mut buf, None, false, path);
+                // An exact receive resumed by a worker reports the short end as
+                // `UnexpectedEof`; every other path answers the closed end.
+                let exact_resumed =
+                    matches!(kind, ReceiveKind::Exact(_)) && !matches!(path, ReadPath::Inline);
+                if exact_resumed {
+                    assert!(
+                        matches!(end, Some(IoResult::Err(ref e)) if e.kind() == std::io::ErrorKind::UnexpectedEof),
+                        "the short end follows"
+                    );
+                } else {
+                    assert!(
+                        matches!(end, Some(IoResult::Closed)),
+                        "the closed end follows"
+                    );
+                }
+                assert!(
+                    crate::socket::get_entry(socket).is_none(),
+                    "and closes the socket"
+                );
+                crate::socket::remove(socket);
+            }
+        }
+    }
+
+    // Goal (review of the parked-send change): a reader that reaches the end of
+    // stream while a send's write is in progress waits for the write's verdict,
+    // so a reset the write consumed is never missed.
+    #[test]
+    fn a_reader_at_the_end_waits_for_a_write_in_progress_to_publish_its_reset() {
+        let Some((socket, _peer)) = pair("socket::passive_read::tests::a_reader_at_the_end_waits_for_a_write_in_progress_to_publish_its_reset") else {
+            return;
+        };
+        let entry = entry(socket);
+        entry.reset_writing();
+        let reader = {
+            let entry = Arc::clone(&entry);
+            std::thread::spawn(move || entry.take_reset())
+        };
+        // The reader has entered the check and is waiting on the write.
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while entry.reset_waits.load(Ordering::SeqCst) == 0 {
+            assert!(
+                std::time::Instant::now() < end,
+                "the reader never reached the check"
+            );
+            std::thread::yield_now();
+        }
+        assert!(
+            !reader.is_finished(),
+            "the reader answered before the write published"
+        );
+        entry.reset_written(true);
+        assert!(
+            reader.join().unwrap(),
+            "the reset the write consumed is the reader's"
+        );
+        assert!(!entry.take_reset(), "taken once");
     }
 
     #[test]
