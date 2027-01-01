@@ -1170,14 +1170,23 @@ pub(super) unsafe fn apply_impl(
         return val;
     }
 
-    // Function not found — raise error:undef (matching BEAM behaviour)
+    // Function not found: as on BEAM, the undef trace starts with the missing
+    // call, {M, F, Args, []}, then the caller's frames, with a tail caller
+    // elided. Nothing was called, so the argument list is still live.
     let undef_atom = ErlTerm::atom(global_atom_table().intern("undef"));
-    capture_exception_trace(ctx);
+    unsafe { raise_error(ctx, undef_atom.0) };
     if !ctx.is_null() {
         unsafe {
-            (*ctx).status = crate::process::STATUS_EXCEPTION;
-            (*ctx).result = undef_atom.0;
-            (*ctx).exception_class = 1; // error
+            prepend_bif_frame(
+                ctx,
+                ExceptionFrame {
+                    module: mod_id,
+                    function: fun_id,
+                    arity,
+                    line: None,
+                    args: Some(ErlTerm(args)),
+                },
+            );
         }
     }
     ErlTerm::nil().0
