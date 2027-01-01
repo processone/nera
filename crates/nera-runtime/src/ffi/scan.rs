@@ -175,8 +175,8 @@ pub unsafe extern "C" fn nera_rt_scan_erl_exprs(
                     cursor = span.end;
                     let category;
                     let value = match token {
-                        Token::Integer(value) => {
-                            category = if raw.starts_with('$') {
+                        token @ (Token::Integer(value) | Token::Char(value)) => {
+                            category = if matches!(token, Token::Char(_)) {
                                 "char"
                             } else {
                                 "integer"
