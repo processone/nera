@@ -192,8 +192,11 @@ fn collect_unsafe_from_expr(
             }
             unsafe_vars
         }
-        ast::Expr::Cons(lhs, rhs, _)
-        | ast::Expr::Remote(lhs, rhs, _)
+        ast::Expr::Cons(..) => expr
+            .list_parts()
+            .flat_map(|part| collect_unsafe_from_expr(part, scope))
+            .collect(),
+        ast::Expr::Remote(lhs, rhs, _)
         | ast::Expr::Send(lhs, rhs, _)
         | ast::Expr::BinOp(_, lhs, rhs, _) => {
             let mut unsafe_vars = collect_unsafe_from_expr(lhs, scope);
@@ -610,10 +613,12 @@ fn check_unsafe_in_subexprs(
             collect_exported_bindings(lhs, &mut input_scope);
             check_unsafe_in_subexprs(rhs, &input_scope, atom_names, diagnostics);
         }
-        ast::Expr::Cons(h, t, _)
-        | ast::Expr::Remote(h, t, _)
-        | ast::Expr::Send(h, t, _)
-        | ast::Expr::BinOp(_, h, t, _) => {
+        ast::Expr::Cons(..) => {
+            for part in expr.list_parts() {
+                check_unsafe_in_subexprs(part, scope, atom_names, diagnostics);
+            }
+        }
+        ast::Expr::Remote(h, t, _) | ast::Expr::Send(h, t, _) | ast::Expr::BinOp(_, h, t, _) => {
             check_unsafe_in_subexprs(h, scope, atom_names, diagnostics);
             check_unsafe_in_subexprs(t, scope, atom_names, diagnostics);
         }

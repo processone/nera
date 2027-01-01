@@ -276,10 +276,20 @@ fn check_expr(
                 );
             }
         }
-        ast::Expr::Cons(h, t, _)
-        | ast::Expr::Remote(h, t, _)
-        | ast::Expr::Send(h, t, _)
-        | ast::Expr::BinOp(_, h, t, _) => {
+        ast::Expr::Cons(..) => {
+            for part in expr.list_parts() {
+                check_expr(
+                    part,
+                    defined,
+                    defined_arities,
+                    atom_names,
+                    reported,
+                    warn_clash,
+                    warnings,
+                );
+            }
+        }
+        ast::Expr::Remote(h, t, _) | ast::Expr::Send(h, t, _) | ast::Expr::BinOp(_, h, t, _) => {
             check_expr(
                 h,
                 defined,

@@ -223,7 +223,12 @@ fn walk(expr: &ast::Expr, is_tail: bool, ctx: &Ctx, w: &mut Vec<Diagnostic>) {
 
         // -- Non-tail forms: all children are NOT in tail position --
 
-        ast::Expr::Cons(h, t, _) | ast::Expr::Remote(h, t, _)
+        ast::Expr::Cons(..) => {
+            for part in expr.list_parts() {
+                walk(part, false, ctx, w);
+            }
+        }
+        ast::Expr::Remote(h, t, _)
         | ast::Expr::Send(h, t, _)
         | ast::Expr::BinOp(_, h, t, _) => {
             walk(h, false, ctx, w);
@@ -362,10 +367,10 @@ fn expr_has_self_call(expr: &ast::Expr, self_name: AtomId, self_arity: u32) -> b
                     .any(|a| expr_has_self_call(a, self_name, self_arity))
         }
 
-        ast::Expr::Cons(h, t, _)
-        | ast::Expr::Remote(h, t, _)
-        | ast::Expr::Send(h, t, _)
-        | ast::Expr::BinOp(_, h, t, _) => {
+        ast::Expr::Cons(..) => expr
+            .list_parts()
+            .any(|part| expr_has_self_call(part, self_name, self_arity)),
+        ast::Expr::Remote(h, t, _) | ast::Expr::Send(h, t, _) | ast::Expr::BinOp(_, h, t, _) => {
             expr_has_self_call(h, self_name, self_arity)
                 || expr_has_self_call(t, self_name, self_arity)
         }

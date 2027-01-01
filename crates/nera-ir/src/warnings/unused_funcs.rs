@@ -97,10 +97,12 @@ fn collect_calls_in_expr(expr: &ast::Expr, calls: &mut HashSet<(AtomId, u32)>) {
                 collect_calls_in_expr(e, calls);
             }
         }
-        ast::Expr::Cons(h, t, _)
-        | ast::Expr::Remote(h, t, _)
-        | ast::Expr::Send(h, t, _)
-        | ast::Expr::BinOp(_, h, t, _) => {
+        ast::Expr::Cons(..) => {
+            for part in expr.list_parts() {
+                collect_calls_in_expr(part, calls);
+            }
+        }
+        ast::Expr::Remote(h, t, _) | ast::Expr::Send(h, t, _) | ast::Expr::BinOp(_, h, t, _) => {
             collect_calls_in_expr(h, calls);
             collect_calls_in_expr(t, calls);
         }

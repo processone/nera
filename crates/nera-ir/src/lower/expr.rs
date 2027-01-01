@@ -101,11 +101,21 @@ impl IrBuilder {
                 Ok(result)
             }
 
-            ast::Expr::Cons(head, tail, _) => {
-                let head_var = self.lower_expr(head, false)?;
-                let tail_var = self.lower_expr(tail, false)?;
-                let result = self.fresh_var();
-                self.emit(Instruction::MakeCons(result, head_var, tail_var));
+            ast::Expr::Cons(..) => {
+                // This frame is several kilobytes in a debug build, so the
+                // list is lowered in a loop. Elements and the tail are
+                // evaluated in source order, then the cells are built from
+                // the end.
+                let mut part_vars = expr
+                    .list_parts()
+                    .map(|part| self.lower_expr(part, false))
+                    .collect::<Result<Vec<_>, _>>()?;
+                let mut result = part_vars.pop().expect("a list has a tail");
+                for head_var in part_vars.into_iter().rev() {
+                    let cell = self.fresh_var();
+                    self.emit(Instruction::MakeCons(cell, head_var, result));
+                    result = cell;
+                }
                 Ok(result)
             }
 
@@ -2008,9 +2018,7 @@ impl IrBuilder {
             | ast::Expr::Nil(_) => false,
             // Tuple/list construction is safe but elements might throw
             ast::Expr::Tuple(elems, _) => elems.iter().any(Self::guard_expr_may_throw),
-            ast::Expr::Cons(h, t, _) => {
-                Self::guard_expr_may_throw(h) || Self::guard_expr_may_throw(t)
-            }
+            ast::Expr::Cons(..) => expr.list_parts().any(Self::guard_expr_may_throw),
             // Default: assume it might throw
             _ => true,
         }

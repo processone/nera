@@ -421,7 +421,10 @@ fn find_in_expr(
         // Recurse into all sub-expressions
         ast::Expr::Call(_, args, _) => find_in_exprs(args, atoms, tm, tf, ta),
         ast::Expr::Tuple(elems, _) => find_in_exprs(elems, atoms, tm, tf, ta),
-        ast::Expr::Cons(head, tail, _) | ast::Expr::Remote(head, tail, _) => {
+        ast::Expr::Cons(..) => expr
+            .list_parts()
+            .find_map(|part| find_in_expr(part, atoms, tm, tf, ta)),
+        ast::Expr::Remote(head, tail, _) => {
             find_in_expr(head, atoms, tm, tf, ta).or_else(|| find_in_expr(tail, atoms, tm, tf, ta))
         }
         ast::Expr::BinOp(_, lhs, rhs, _) => {

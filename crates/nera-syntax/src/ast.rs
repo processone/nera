@@ -195,7 +195,7 @@ pub struct OperationSpan {
 }
 
 /// Expression nodes.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub enum Expr {
     Integer(i64, Span),
     /// Canonical decimal integer outside i64.
@@ -331,6 +331,175 @@ impl Expr {
             | Expr::RecordIndex { span, .. }
             | Expr::Maybe { span, .. }
             | Expr::MacroCall { span, .. } => *span,
+        }
+    }
+
+    /// The elements of a list in order, then the expression that ends it:
+    /// `Nil`, or the tail written after `|`. Only a `Cons` has parts; any
+    /// other expression is its own single part.
+    ///
+    /// A list literal nests one `Cons` per element, so a walker that recurses
+    /// on the tail is as deep as the list is long. The language server runs
+    /// on 2 MiB threads, where such a walker overflows within a few hundred
+    /// elements, so walkers visit these parts in a loop instead.
+    pub fn list_parts(&self) -> ListParts<'_> {
+        ListParts { rest: Some(self) }
+    }
+}
+
+/// Written out so a list is copied in a loop: the language server copies
+/// each parsed module into its cache, and a derived copy recurses once per
+/// list element.
+impl Clone for Expr {
+    fn clone(&self) -> Self {
+        match self {
+            Expr::Integer(value, span) => Expr::Integer(*value, *span),
+            Expr::BigInteger(digits, span) => Expr::BigInteger(digits.clone(), *span),
+            Expr::Float(value, span) => Expr::Float(*value, *span),
+            Expr::Atom(atom, span) => Expr::Atom(*atom, *span),
+            Expr::String(text, span) => Expr::String(text.clone(), *span),
+            Expr::Nil(span) => Expr::Nil(*span),
+            Expr::Variable(name, span) => Expr::Variable(*name, *span),
+            Expr::Tuple(elements, span) => Expr::Tuple(elements.clone(), *span),
+            Expr::Cons(..) => {
+                let mut cells = Vec::new();
+                let mut rest = self;
+                while let Expr::Cons(head, tail, span) = rest {
+                    cells.push((head.clone(), *span));
+                    rest = tail;
+                }
+                cells
+                    .into_iter()
+                    .rev()
+                    .fold(rest.clone(), |tail, (head, span)| {
+                        Expr::Cons(head, Box::new(tail), span)
+                    })
+            }
+            Expr::BinOp(op, lhs, rhs, span) => Expr::BinOp(*op, lhs.clone(), rhs.clone(), *span),
+            Expr::UnaryOp(op, operand, span) => Expr::UnaryOp(*op, operand.clone(), *span),
+            Expr::Match(pattern, value, span) => Expr::Match(pattern.clone(), value.clone(), *span),
+            Expr::Case(scrutinee, clauses, span) => {
+                Expr::Case(scrutinee.clone(), clauses.clone(), *span)
+            }
+            Expr::If(clauses, span) => Expr::If(clauses.clone(), *span),
+            Expr::Receive(clauses, after, span) => {
+                Expr::Receive(clauses.clone(), after.clone(), *span)
+            }
+            Expr::Call(target, args, span) => Expr::Call(target.clone(), args.clone(), *span),
+            Expr::Remote(module, function, span) => {
+                Expr::Remote(module.clone(), function.clone(), *span)
+            }
+            Expr::Send(to, message, span) => Expr::Send(to.clone(), message.clone(), *span),
+            Expr::Block(body, span) => Expr::Block(body.clone(), *span),
+            Expr::Binary(segments, span) => Expr::Binary(segments.clone(), *span),
+            Expr::Map(fields, span) => Expr::Map(fields.clone(), *span),
+            Expr::MapUpdate(base, fields, span) => {
+                Expr::MapUpdate(base.clone(), fields.clone(), *span)
+            }
+            Expr::ListComp(template, qualifiers, span) => {
+                Expr::ListComp(template.clone(), qualifiers.clone(), *span)
+            }
+            Expr::BinComp(template, qualifiers, span) => {
+                Expr::BinComp(template.clone(), qualifiers.clone(), *span)
+            }
+            Expr::MapComp(field, qualifiers, span) => {
+                Expr::MapComp(field.clone(), qualifiers.clone(), *span)
+            }
+            Expr::Try {
+                body,
+                of_clauses,
+                catch_clauses,
+                after_body,
+                span,
+            } => Expr::Try {
+                body: body.clone(),
+                of_clauses: of_clauses.clone(),
+                catch_clauses: catch_clauses.clone(),
+                after_body: after_body.clone(),
+                span: *span,
+            },
+            Expr::Throw(reason, span) => Expr::Throw(reason.clone(), *span),
+            Expr::Catch(body, span) => Expr::Catch(body.clone(), *span),
+            Expr::Fun(name, clauses, span) => Expr::Fun(*name, clauses.clone(), *span),
+            Expr::FunRef(target, span) => Expr::FunRef(target.clone(), *span),
+            Expr::RecordCreate {
+                record_name,
+                fields,
+                span,
+            } => Expr::RecordCreate {
+                record_name: *record_name,
+                fields: fields.clone(),
+                span: *span,
+            },
+            Expr::RecordUpdate {
+                base,
+                record_name,
+                fields,
+                span,
+            } => Expr::RecordUpdate {
+                base: base.clone(),
+                record_name: *record_name,
+                fields: fields.clone(),
+                span: *span,
+            },
+            Expr::RecordAccess {
+                base,
+                record_name,
+                field_name,
+                field_name_span,
+                span,
+            } => Expr::RecordAccess {
+                base: base.clone(),
+                record_name: *record_name,
+                field_name: *field_name,
+                field_name_span: *field_name_span,
+                span: *span,
+            },
+            Expr::RecordIndex {
+                record_name,
+                field_name,
+                field_name_span,
+                span,
+            } => Expr::RecordIndex {
+                record_name: *record_name,
+                field_name: *field_name,
+                field_name_span: *field_name_span,
+                span: *span,
+            },
+            Expr::Maybe {
+                body,
+                else_clauses,
+                span,
+            } => Expr::Maybe {
+                body: body.clone(),
+                else_clauses: else_clauses.clone(),
+                span: *span,
+            },
+            Expr::MacroCall { name, args, span } => Expr::MacroCall {
+                name: *name,
+                args: args.clone(),
+                span: *span,
+            },
+        }
+    }
+}
+
+/// Iterator returned by [`Expr::list_parts`].
+pub struct ListParts<'a> {
+    rest: Option<&'a Expr>,
+}
+
+impl<'a> Iterator for ListParts<'a> {
+    type Item = &'a Expr;
+
+    fn next(&mut self) -> Option<&'a Expr> {
+        let expr = self.rest?;
+        if let Expr::Cons(head, tail, _) = expr {
+            self.rest = Some(tail);
+            Some(head)
+        } else {
+            self.rest = None;
+            Some(expr)
         }
     }
 }

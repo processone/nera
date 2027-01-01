@@ -261,8 +261,13 @@ impl LaterUses {
             | ast::Expr::Nil(_)
             | ast::Expr::RecordIndex { .. } => {}
             ast::Expr::Tuple(exprs, _) | ast::Expr::Block(exprs, _) => self.body(exprs, live),
-            ast::Expr::Cons(left, right, _)
-            | ast::Expr::Remote(left, right, _)
+            ast::Expr::Cons(..) => {
+                let parts: Vec<_> = expr.list_parts().collect();
+                for part in parts.into_iter().rev() {
+                    self.expr(part, live);
+                }
+            }
+            ast::Expr::Remote(left, right, _)
             | ast::Expr::Send(left, right, _)
             | ast::Expr::BinOp(_, left, right, _) => {
                 self.expr(right, live);

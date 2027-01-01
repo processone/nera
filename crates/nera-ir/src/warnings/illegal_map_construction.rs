@@ -137,7 +137,12 @@ fn check_expr(expr: &ast::Expr, diagnostics: &mut Vec<Diagnostic>) {
                 check_expr(e, diagnostics);
             }
         }
-        ast::Expr::Cons(hd, tl, _) | ast::Expr::Remote(hd, tl, _) => {
+        ast::Expr::Cons(..) => {
+            for part in expr.list_parts() {
+                check_expr(part, diagnostics);
+            }
+        }
+        ast::Expr::Remote(hd, tl, _) => {
             check_expr(hd, diagnostics);
             check_expr(tl, diagnostics);
         }

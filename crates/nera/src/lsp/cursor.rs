@@ -310,10 +310,11 @@ pub(crate) fn find_cursor_in_expr(
             }
             None
         }
-        ast::Expr::Cons(h, t, _) | ast::Expr::Send(h, t, _) => {
-            find_cursor_in_expr(h, offset, source)
-                .or_else(|| find_cursor_in_expr(t, offset, source))
-        }
+        ast::Expr::Cons(..) => expr
+            .list_parts()
+            .find_map(|part| find_cursor_in_expr(part, offset, source)),
+        ast::Expr::Send(h, t, _) => find_cursor_in_expr(h, offset, source)
+            .or_else(|| find_cursor_in_expr(t, offset, source)),
         ast::Expr::BinOp(_, lhs, rhs, _) => find_cursor_in_expr(lhs, offset, source)
             .or_else(|| find_cursor_in_expr(rhs, offset, source)),
         ast::Expr::UnaryOp(_, e, _) | ast::Expr::Throw(e, _) | ast::Expr::Catch(e, _) => {

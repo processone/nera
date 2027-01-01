@@ -2554,4 +2554,51 @@ hello() -> ok.
             "missing the unused variable warning: {module_diags:?}",
         );
     }
+
+    /// A generated catalogue of about 280 `{Function, Arity}` entries in one
+    /// list literal overflowed a debug build's check thread: a list nests
+    /// one cell per element, and lowering, the warning passes and the copy
+    /// into the parse cache each recursed once per cell.
+    #[test]
+    fn module_with_a_long_list_literal_is_checked_on_a_server_thread() {
+        let entries = 4096;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().to_path_buf();
+        std::fs::create_dir(root.join("src")).unwrap();
+        let catalogue = (0..entries)
+            .map(|index| format!("{{function_{index}, {}}}", index % 4))
+            .collect::<Vec<_>>()
+            .join(",\n    ");
+        let source = format!(
+            "-module(catalogue).\n-export([functions/0, run/1]).\n\
+             functions() -> [\n    {catalogue}].\n\
+             run(Unused) -> functions().\n",
+        );
+        let module = root.join("src/catalogue.erl");
+        std::fs::write(&module, source).unwrap();
+
+        // Tokio's blocking threads, which run the server's checks, get
+        // Rust's default 2 MiB stack.
+        let diagnostics = std::thread::Builder::new()
+            .stack_size(2 * 1024 * 1024)
+            .spawn(move || {
+                let cache = Mutex::new(HashMap::new());
+                let interner = Mutex::new(DefaultStringInterner::default());
+                check_for_lsp(&root, &cache, &interner).0
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+        let module_diags = diagnostics
+            .get(&Url::from_file_path(&module).unwrap())
+            .expect("no diagnostics for the module");
+        let run_line = 3 + entries as u32;
+        assert!(
+            module_diags
+                .iter()
+                .any(|d| d.message == "variable 'Unused' is unused"
+                    && d.range.start.line == run_line),
+            "missing the unused variable warning: {module_diags:?}",
+        );
+    }
 }

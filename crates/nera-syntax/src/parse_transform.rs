@@ -202,9 +202,13 @@ fn walk_qualifiers(rewrite: &mut impl Rewrite, qualifiers: &mut [LcQualifier]) {
 /// Visit every expression the module can evaluate. Patterns are skipped:
 /// neither transform has anything to rewrite in them.
 fn walk(rewrite: &mut impl Rewrite, expr: &mut Expr) {
-    if rewrite.rewrite(expr) {
-        return;
+    if !rewrite.rewrite(expr) {
+        walk_children(rewrite, expr);
     }
+}
+
+/// Walk the parts of an expression that `rewrite` has already declined.
+fn walk_children(rewrite: &mut impl Rewrite, expr: &mut Expr) {
     match expr {
         Expr::Integer(..)
         | Expr::BigInteger(..)
@@ -222,8 +226,25 @@ fn walk(rewrite: &mut impl Rewrite, expr: &mut Expr) {
             }
         }
         Expr::Tuple(exprs, _) | Expr::Block(exprs, _) => walk_body(rewrite, exprs),
-        Expr::Cons(left, right, _)
-        | Expr::BinOp(_, left, right, _)
+        // Each tail is offered to `rewrite` in turn, as `walk` would, but in
+        // a loop: a long list literal nests one `Cons` per element.
+        Expr::Cons(head, tail, _) => {
+            walk(rewrite, head);
+            let mut rest = &mut **tail;
+            while !rewrite.rewrite(rest) {
+                match rest {
+                    Expr::Cons(head, tail, _) => {
+                        walk(rewrite, head);
+                        rest = &mut **tail;
+                    }
+                    other => {
+                        walk_children(rewrite, other);
+                        break;
+                    }
+                }
+            }
+        }
+        Expr::BinOp(_, left, right, _)
         | Expr::Send(left, right, _)
         | Expr::Remote(left, right, _) => {
             walk(rewrite, left);

@@ -3438,9 +3438,10 @@ pub(crate) fn collect_expr_folds(
                 collect_expr_folds(e, sm, ranges);
             }
         }
-        Expr::Cons(head, tail, _) => {
-            collect_expr_folds(head, sm, ranges);
-            collect_expr_folds(tail, sm, ranges);
+        Expr::Cons(..) => {
+            for part in expr.list_parts() {
+                collect_expr_folds(part, sm, ranges);
+            }
         }
         Expr::ListComp(e, quals, _) | Expr::BinComp(e, quals, _) => {
             collect_expr_folds(e, sm, ranges);

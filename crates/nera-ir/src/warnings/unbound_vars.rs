@@ -161,10 +161,12 @@ fn collect_bindings(expr: &ast::Expr, scope: &mut HashSet<AtomId>, paths: Paths)
                 collect_bindings(expr, scope, paths);
             }
         }
-        ast::Expr::Cons(h, t, _)
-        | ast::Expr::Remote(h, t, _)
-        | ast::Expr::Send(h, t, _)
-        | ast::Expr::BinOp(_, h, t, _) => {
+        ast::Expr::Cons(..) => {
+            for part in expr.list_parts() {
+                collect_bindings(part, scope, paths);
+            }
+        }
+        ast::Expr::Remote(h, t, _) | ast::Expr::Send(h, t, _) | ast::Expr::BinOp(_, h, t, _) => {
             collect_bindings(h, scope, paths);
             collect_bindings(t, scope, paths);
         }
@@ -689,10 +691,12 @@ fn check_unbound_in_expr(
             collect_exported_bindings(lhs, &mut input_scope);
             check_unbound_in_expr(rhs, &input_scope, context, atom_names, diagnostics);
         }
-        ast::Expr::Cons(h, t, _)
-        | ast::Expr::Remote(h, t, _)
-        | ast::Expr::Send(h, t, _)
-        | ast::Expr::BinOp(_, h, t, _) => {
+        ast::Expr::Cons(..) => {
+            for part in expr.list_parts() {
+                check_unbound_in_expr(part, scope, context, atom_names, diagnostics);
+            }
+        }
+        ast::Expr::Remote(h, t, _) | ast::Expr::Send(h, t, _) | ast::Expr::BinOp(_, h, t, _) => {
             check_unbound_in_expr(h, scope, context, atom_names, diagnostics);
             check_unbound_in_expr(t, scope, context, atom_names, diagnostics);
         }

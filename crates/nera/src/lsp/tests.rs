@@ -3582,3 +3582,68 @@ fn formatting_no_edit_for_already_formatted() {
         "already-formatted code should not change"
     );
 }
+
+/// The requests an editor sends for an open module walked a list literal
+/// one cell per element, and overflowed the 2 MiB stack of the server's
+/// Tokio threads on a generated catalogue of a few thousand entries.
+#[test]
+fn editor_requests_walk_a_long_list_literal_on_a_server_thread() {
+    use tower_lsp::lsp_types::DocumentHighlightKind;
+    let entries = 4096;
+    let catalogue = (0..entries)
+        .map(|index| format!("{{function_{index}, {}}}", index % 4))
+        .collect::<Vec<_>>()
+        .join(",\n    ");
+    let source = format!(
+        "-module(catalogue).\n-export([functions/1]).\n\
+             functions(Extra) -> [\n    {catalogue} | Extra].\n",
+    );
+    let tail = source.rfind("Extra").unwrap();
+
+    std::thread::Builder::new()
+        .stack_size(2 * 1024 * 1024)
+        .spawn(move || {
+            let (module, combined) = parse_module(&source);
+            let sm = SourceMap::new(&combined);
+            let clause = &module.functions[0].clauses[0];
+
+            let tokens = nera_syntax::semantic_tokens::collect_semantic_tokens(&module, &combined);
+            assert!(
+                tokens.iter().any(|token| token.span.start == tail),
+                "no semantic token for the list's tail",
+            );
+
+            let highlights = find_variable_highlights_in_clause(clause, &combined, "Extra");
+            let kinds: Vec<_> = highlights
+                .iter()
+                .map(|(span, kind)| (span.start, *kind))
+                .collect();
+            assert_eq!(kinds.last(), Some(&(tail, DocumentHighlightKind::READ)));
+            assert_eq!(kinds.len(), 2);
+
+            assert!(matches!(
+                find_cursor_target(&module, tail, &combined),
+                Some(CursorTarget::Variable { name }) if name == "Extra"
+            ));
+
+            let mut folds = Vec::new();
+            collect_expr_folds(&clause.body[0], &sm, &mut folds);
+            assert!(folds.is_empty(), "a list literal has no folds: {folds:?}");
+
+            let mut hints = Vec::new();
+            let project_modules = Arc::new(Mutex::new(Vec::new()));
+            collect_inlay_hints_from_exprs(
+                &clause.body,
+                &module,
+                &combined,
+                &sm,
+                &project_modules,
+                clause.span,
+                &mut hints,
+            );
+            assert!(hints.is_empty(), "the list calls nothing: {hints:?}");
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}

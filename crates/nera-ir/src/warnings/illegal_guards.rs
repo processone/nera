@@ -212,7 +212,12 @@ fn check_nested_guards(
                 check_nested_guards(e, context, diagnostics);
             }
         }
-        ast::Expr::Cons(hd, tl, _) | ast::Expr::Remote(hd, tl, _) => {
+        ast::Expr::Cons(..) => {
+            for part in expr.list_parts() {
+                check_nested_guards(part, context, diagnostics);
+            }
+        }
+        ast::Expr::Remote(hd, tl, _) => {
             check_nested_guards(hd, context, diagnostics);
             check_nested_guards(tl, context, diagnostics);
         }
@@ -419,9 +424,10 @@ fn validate_guard_expr(
                 validate_guard_expr(e, context, diagnostics);
             }
         }
-        ast::Expr::Cons(hd, tl, _) => {
-            validate_guard_expr(hd, context, diagnostics);
-            validate_guard_expr(tl, context, diagnostics);
+        ast::Expr::Cons(..) => {
+            for part in expr.list_parts() {
+                validate_guard_expr(part, context, diagnostics);
+            }
         }
         ast::Expr::Map(fields, _) => {
             for f in fields {

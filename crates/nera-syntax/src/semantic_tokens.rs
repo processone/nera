@@ -631,7 +631,13 @@ fn collect_expr(
             collect_body(exprs, tokens, source, &mut block_scope, deprecated, is_bif);
         }
 
-        ast::Expr::Cons(h, t, _) | ast::Expr::Send(h, t, _) | ast::Expr::Remote(h, t, _) => {
+        ast::Expr::Cons(..) => {
+            for part in expr.list_parts() {
+                collect_expr(part, tokens, source, scope, deprecated, is_bif);
+            }
+        }
+
+        ast::Expr::Send(h, t, _) | ast::Expr::Remote(h, t, _) => {
             collect_expr(h, tokens, source, scope, deprecated, is_bif);
             collect_expr(t, tokens, source, scope, deprecated, is_bif);
         }
