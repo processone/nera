@@ -521,15 +521,27 @@ impl Fxml<'_> {
                 }
                 Some(self.map_expr(None, quoted, span, span))
             }
-            Pattern::Concat(left, right, _) => {
-                let (_, anchor) = self.operator_between(
-                    pattern_span(left).end,
-                    pattern_span(right).start,
-                    &[Token::PlusPlus],
-                )?;
-                let left = self.pattern(left)?;
-                let right = self.pattern(right)?;
-                Some(self.infix("++", left, right, span, anchor))
+            Pattern::Concat(..) => {
+                let mut prefixes = Vec::new();
+                let mut rest = pattern;
+                while let Pattern::Concat(left, right, _) = rest {
+                    let (_, anchor) = self.operator_between(
+                        pattern_span(left).end,
+                        pattern_span(right).start,
+                        &[Token::PlusPlus],
+                    )?;
+                    prefixes.push((self.pattern(left)?, pattern_span(rest), anchor));
+                    rest = right;
+                }
+                let tail = self.pattern(rest)?;
+                Some(
+                    prefixes
+                        .into_iter()
+                        .rev()
+                        .fold(tail, |right, (left, span, anchor)| {
+                            self.infix("++", left, right, span, anchor)
+                        }),
+                )
             }
             Pattern::Record {
                 record_name,
@@ -1168,11 +1180,7 @@ impl Fxml<'_> {
                 let data = Expr::Tuple(vec![tag, callee, args], span);
                 Some(self.tree("application", data, span, span))
             }
-            Expr::BinOp(op, left, right, operation) => {
-                let left = self.expression(left)?;
-                let right = self.expression(right)?;
-                Some(self.infix(operator_name(*op), left, right, span, operation.anchor))
-            }
+            Expr::BinOp(..) => self.operator_tree(expr),
             Expr::Match(pattern, value, _) => {
                 let pattern = self.pattern(pattern)?;
                 let value = self.expression(value)?;
@@ -1197,6 +1205,40 @@ impl Fxml<'_> {
             }
             _ => None,
         }
+    }
+
+    /// Quote a tree of binary operators in the order recursive quoting would,
+    /// each operand before its operator, without a stack frame per operator.
+    fn operator_tree(&mut self, expr: &Expr) -> Option<Expr> {
+        enum Step<'a> {
+            Quote(&'a Expr),
+            Combine(&'a Expr),
+        }
+        let mut pending = vec![Step::Quote(expr)];
+        let mut quoted = Vec::new();
+        while let Some(step) = pending.pop() {
+            match step {
+                Step::Quote(node @ Expr::BinOp(_, left, right, _)) => {
+                    pending.extend([Step::Combine(node), Step::Quote(right), Step::Quote(left)])
+                }
+                Step::Quote(operand) => quoted.push(self.expression(operand)?),
+                Step::Combine(node) => {
+                    let Expr::BinOp(op, _, _, operation) = node else {
+                        unreachable!("only operators are combined")
+                    };
+                    let right = quoted.pop()?;
+                    let left = quoted.pop()?;
+                    quoted.push(self.infix(
+                        operator_name(*op),
+                        left,
+                        right,
+                        node.span(),
+                        operation.anchor,
+                    ));
+                }
+            }
+        }
+        quoted.pop()
     }
 }
 

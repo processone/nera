@@ -183,9 +183,10 @@ fn check_pattern(pat: &ast::Pattern, diagnostics: &mut Vec<Diagnostic>) {
                 check_pattern(&f.pattern, diagnostics);
             }
         }
-        ast::Pattern::Concat(prefix, rest, _) => {
-            check_pattern(prefix, diagnostics);
-            check_pattern(rest, diagnostics);
+        ast::Pattern::Concat(..) => {
+            for part in pat.concat_parts() {
+                check_pattern(part, diagnostics);
+            }
         }
         ast::Pattern::MacroCall { args, .. } => {
             for p in args.iter().flatten() {

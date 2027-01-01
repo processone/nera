@@ -856,21 +856,7 @@ impl<'src> Formatter<'src> {
                     self.hanging_container_with_comments("{", items, "}", span.end),
                 )
             }
-            Pattern::Concat(lhs, rhs, _) => {
-                let left = self.format_pattern(lhs);
-                let right = self.format_pattern(rhs);
-                let left = if matches!(lhs.as_ref(), Pattern::Concat(..) | Pattern::Match(..)) {
-                    concat_all(vec![text("("), left, text(")")])
-                } else {
-                    left
-                };
-                let right = if matches!(rhs.as_ref(), Pattern::Match(..)) {
-                    concat_all(vec![text("("), right, text(")")])
-                } else {
-                    right
-                };
-                concat_all(vec![left, text(" ++ "), right])
-            }
+            Pattern::Concat(..) => self.format_concat_pattern(pat),
             Pattern::MacroCall { name, args, .. } => {
                 let name_str = self.atom_str(*name);
                 let prefix = if macro_name_needs_quotes(name_str) {
@@ -890,6 +876,45 @@ impl<'src> Formatter<'src> {
                 }
             }
         }
+    }
+
+    /// Format `P1 ++ P2 ++ ... ++ Tail` with the comment boundaries that
+    /// `format_pattern` gives each nested tail, in one loop over the chain.
+    fn format_concat_pattern(&mut self, pat: &Pattern) -> Doc {
+        let mut outer = Vec::new();
+        let mut current = pat;
+        let mut doc = loop {
+            let Pattern::Concat(lhs, rhs, _) = current else {
+                unreachable!("a chain starts at a concatenation")
+            };
+            let left = self.format_pattern(lhs);
+            let left = if matches!(lhs.as_ref(), Pattern::Concat(..) | Pattern::Match(..)) {
+                concat_all(vec![text("("), left, text(")")])
+            } else {
+                left
+            };
+            if matches!(rhs.as_ref(), Pattern::Concat(..)) {
+                let span = pattern_span(rhs);
+                let before = self.take_trailing_before(span.start);
+                self.enclosing_ends.push(span.end);
+                outer.push((left, before, span.end));
+                current = rhs;
+                continue;
+            }
+            let right = self.format_pattern(rhs);
+            let right = if matches!(rhs.as_ref(), Pattern::Match(..)) {
+                concat_all(vec![text("("), right, text(")")])
+            } else {
+                right
+            };
+            break concat_all(vec![left, text(" ++ "), right]);
+        };
+        while let Some((left, before, end)) = outer.pop() {
+            self.enclosing_ends.pop();
+            let after = self.take_trailing_after(end);
+            doc = concat_all(vec![left, text(" ++ "), concat(before, concat(doc, after))]);
+        }
+        doc
     }
 
     // ── Expression ──────────────────────────────────────────────────

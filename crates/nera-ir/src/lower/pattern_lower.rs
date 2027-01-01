@@ -679,32 +679,40 @@ impl IrBuilder {
                     .collect::<Result<Vec<_>, LowerError>>()?,
                 *span,
             ),
-            ast::Pattern::Concat(prefix, tail, span) => {
-                if let Some(invalid) = span.invalid_prefix {
-                    return Err(LowerError::InvalidPattern(
-                        "illegal pattern".into(),
-                        Some(invalid),
-                    ));
-                }
-                let mut result = self.desugar_pattern(tail)?;
-                let mut cells = Vec::new();
-                let mut current = prefix.as_ref();
-                loop {
-                    match current {
-                        ast::Pattern::Cons(head, next, span) => {
-                            cells.push((head.as_ref(), *span));
-                            current = next;
-                        }
-                        ast::Pattern::Nil(_) => break,
-                        ast::Pattern::String(s, span) => {
-                            result = string_to_cons_pattern_with_tail(s, *span, result);
-                            break;
-                        }
-                        _ => unreachable!("unexpanded or invalid list prefix"),
+            ast::Pattern::Concat(..) => {
+                let mut prefixes = Vec::new();
+                let mut rest = pat;
+                while let ast::Pattern::Concat(prefix, tail, span) = rest {
+                    if let Some(invalid) = span.invalid_prefix {
+                        return Err(LowerError::InvalidPattern(
+                            "illegal pattern".into(),
+                            Some(invalid),
+                        ));
                     }
+                    prefixes.push(prefix.as_ref());
+                    rest = tail;
                 }
-                for (head, span) in cells.into_iter().rev() {
-                    result = ast::Pattern::Cons(head.clone().into(), result.into(), span);
+                let mut result = self.desugar_pattern(rest)?;
+                for prefix in prefixes.into_iter().rev() {
+                    let mut cells = Vec::new();
+                    let mut current = prefix;
+                    loop {
+                        match current {
+                            ast::Pattern::Cons(head, next, span) => {
+                                cells.push((head.as_ref(), *span));
+                                current = next;
+                            }
+                            ast::Pattern::Nil(_) => break,
+                            ast::Pattern::String(s, span) => {
+                                result = string_to_cons_pattern_with_tail(s, *span, result);
+                                break;
+                            }
+                            _ => unreachable!("unexpanded or invalid list prefix"),
+                        }
+                    }
+                    for (head, span) in cells.into_iter().rev() {
+                        result = ast::Pattern::Cons(head.clone().into(), result.into(), span);
+                    }
                 }
                 result
             }

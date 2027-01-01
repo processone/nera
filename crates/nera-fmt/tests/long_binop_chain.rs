@@ -1,6 +1,6 @@
 use nera_fmt::{config::FormatConfig, format_source};
 use nera_syntax::{
-    ast::{BinOp, Expr},
+    ast::{BinOp, Expr, Pattern},
     parser::Parser,
 };
 
@@ -32,4 +32,38 @@ fn format_long_append_chain_on_two_mib_stack() {
         }
         assert!(matches!(current, Expr::Variable(id, _) if parser.resolve(*id) == Some("Trailer")));
     }).unwrap().join().unwrap();
+}
+
+// A generated request router keeps its long string-prefix pattern when
+// formatted on a 2 MiB editor thread.
+#[test]
+fn format_long_string_prefix_pattern_on_two_mib_stack() {
+    let prefixes = 4096;
+    let source = format!(
+        "-module(router). route({}Rest) -> Rest.",
+        "\"/\" ++ ".repeat(prefixes)
+    );
+    std::thread::Builder::new()
+        .stack_size(2 * 1024 * 1024)
+        .spawn(move || {
+            let formatted = format_source(&source, &FormatConfig::default()).unwrap();
+            assert_ne!(formatted, source);
+            let mut parser = Parser::new(&formatted);
+            let parsed = parser.parse_module();
+            assert!(!parsed.has_errors(), "{:?}", parsed.errors);
+            let mut current = &parsed.module.functions[0].clauses[0].patterns[0];
+            for _ in 0..prefixes {
+                let Pattern::Concat(prefix, tail, _) = current else {
+                    panic!("prefix chain ended early");
+                };
+                assert!(matches!(prefix.as_ref(), Pattern::String(text, _) if text == "/"));
+                current = tail;
+            }
+            assert!(
+                matches!(current, Pattern::Variable(id, _) if parser.resolve(*id) == Some("Rest"))
+            );
+        })
+        .unwrap()
+        .join()
+        .unwrap();
 }

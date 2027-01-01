@@ -453,9 +453,10 @@ fn check_pattern(
                 check_pattern(&field.value, record_defs, atom_names, diagnostics);
             }
         }
-        ast::Pattern::Concat(lhs, rhs, _) => {
-            check_pattern(lhs, record_defs, atom_names, diagnostics);
-            check_pattern(rhs, record_defs, atom_names, diagnostics);
+        ast::Pattern::Concat(..) => {
+            for part in pat.concat_parts() {
+                check_pattern(part, record_defs, atom_names, diagnostics);
+            }
         }
         // Leaf patterns
         ast::Pattern::Variable(_, _)

@@ -2631,14 +2631,24 @@ impl<'src> Parser<'src> {
     }
 
     fn parse_pattern_concat(&mut self) -> Result<Pattern, ParseError> {
-        let start = self.current_span();
-        let lhs = self.parse_pattern_primary()?;
-        let lhs = self.parse_pattern_arithmetic(lhs, 10)?;
-        if !self.eat(&Token::PlusPlus) {
-            return Ok(lhs);
+        // `++` is right associative: each prefix's span reaches the chain's end.
+        let mut prefixes = Vec::new();
+        loop {
+            let start = self.current_span();
+            let operand = self.parse_pattern_primary()?;
+            let operand = self.parse_pattern_arithmetic(operand, 10)?;
+            if self.eat(&Token::PlusPlus) {
+                prefixes.push((operand, start));
+                continue;
+            }
+            let end = self.prev_span();
+            return Ok(prefixes
+                .into_iter()
+                .rev()
+                .fold(operand, |tail, (prefix, start)| {
+                    self.concat_pattern(prefix, tail, start.merge(end))
+                }));
         }
-        let rhs = self.parse_pattern_concat()?;
-        Ok(self.concat_pattern(lhs, rhs, start.merge(self.prev_span())))
     }
 
     fn concat_pattern(&self, prefix: Pattern, tail: Pattern, expression: Span) -> Pattern {
@@ -2652,8 +2662,8 @@ impl<'src> Parser<'src> {
             }
         };
         Pattern::Concat(
-            Box::new(prefix),
-            Box::new(tail),
+            prefix.into(),
+            tail.into(),
             ConcatSpan {
                 expression,
                 invalid_prefix,
@@ -3182,10 +3192,21 @@ impl<'src> Parser<'src> {
                     span,
                 })
             }
-            Expr::BinOp(BinOp::ListAppend, lhs, rhs, span) => {
-                let lhs_pat = self.expr_to_pattern(lhs.into_inner(), err_span)?;
-                let rhs_pat = self.expr_to_pattern(rhs.into_inner(), err_span)?;
-                Ok(self.concat_pattern(lhs_pat, rhs_pat, span.expression))
+            Expr::BinOp(BinOp::ListAppend, ..) => {
+                let mut prefixes = Vec::new();
+                let mut rest = expr;
+                while let Expr::BinOp(BinOp::ListAppend, lhs, rhs, span) = rest {
+                    let prefix = self.expr_to_pattern(lhs.into_inner(), err_span)?;
+                    prefixes.push((prefix, span.expression));
+                    rest = rhs.into_inner();
+                }
+                let tail = self.expr_to_pattern(rest, err_span)?;
+                Ok(prefixes
+                    .into_iter()
+                    .rev()
+                    .fold(tail, |tail, (prefix, span)| {
+                        self.concat_pattern(prefix, tail, span)
+                    }))
             }
             Expr::Match(lhs_pat, rhs_expr, span) => {
                 // Alias pattern appearing inside an outer pattern, e.g.
