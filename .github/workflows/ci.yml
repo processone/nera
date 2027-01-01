@@ -101,6 +101,9 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-rust-${{ env.RUST_VERSION }}-check-${{ hashFiles('**/Cargo.lock') }}-
 
+      - name: Rust formatting
+        run: cargo fmt --all -- --check
+
       - name: Clippy (workspace and tests)
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
