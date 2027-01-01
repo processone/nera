@@ -20,6 +20,13 @@ remain at version 0.1.2. The earlier `v0.1.2-experimental` prerelease is separat
   `file:read_file/1`, `write_file/2`, `list_dir/1` and `get_cwd/0`. Code such
   as `lists:map(fun file:read_file/1, Paths)` now reads the files instead of
   raising `undef`.
+- `nera check` and `nera build` accept a record construction that names every
+  field and also has a `_ = Value` initializer, such as
+  `#r{a = A, b = B, _ = '_'}` for a record with fields `a` and `b`, as OTP does.
+  `Value` is not evaluated. The same wildcard in a pattern remains an error, as
+  in OTP. Before, the construction failed with
+  `'_' initializes no omitted fields`, which stopped ejabberd's match
+  specification heads from compiling.
 - `erlang:apply/3`, external funs and `erlang:function_exported/3` now reach
   `gen_tcp:listen/2`, `connect/3`, `accept/1`, `send/2`, `recv/2`, `unrecv/2`,
   `shutdown/2`, `close/1` and `inet:port/1`. Code such as

@@ -71,13 +71,13 @@ platform and scope.
 
 ## Missing or partial OTP
 
-- **Standard OTP coverage:** of 1,368 probed OTP functions called by 41 widely used
-  libraries, 404 are missing from `nera check`, and 8 libraries resolve fully.
+- **Standard OTP coverage:** of 1,432 probed OTP functions called by 41 widely used
+  libraries, 382 are missing from `nera check`, and 13 libraries resolve fully.
   The largest remaining gaps are tooling modules such as `erl_syntax` and `cover`
-  (147 functions), `mnesia` (67 functions in two libraries, outside the planned
-  parts), TLS and crypto (81 functions across `crypto`, `public_key` and `ssl`) and
-  distribution (28). One library, ejabberd, still stops before its call check on
-  a parse transform. See the [coverage report](../COMPATIBILITY.md#otp-coverage--2026-12-27)
+  (207 functions), other OTP applications (114, including 67 `mnesia` functions in
+  two libraries, outside the planned parts), core BIFs and runtime (27) and
+  distribution (27). Every library reaches its call check. See the
+  [coverage report](../COMPATIBILITY.md#otp-coverage--2027-01-01)
   and the [OTP coverage track](PRODUCTION_ROADMAP.md#otp-coverage-track).
 - **`gen_tcp`:** a finite `accept/2` timeout polls every 1 to 10 ms, and a
   `connect/4` caps each attempt by its deadline, but a name lookup under way at the deadline finishes in the background.

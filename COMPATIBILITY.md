@@ -46,7 +46,7 @@ a dependency, or using the editor tools does not establish runtime compatibility
 | **Cowlib cookie/date upstream suites** (same pin) | **Not working yet** (full upstream scope) | 2026-10-12; macOS arm64; OTP 29.0.5; main `bff545c`, integration candidate `c40c17d` | Historical main `bff545c`: BEAM cookie 54/54, date 7/7, PropEr 1,000 trials; all 61 native cases blocked by missing Cowlib support. Integration candidate (since merged into main): native cookie 53/54 (one unchanged assertion fails on attribute ordering), date 7/7; original assertions via external adapter, not native EUnit. PropEr remains BEAM-only. Candidate corpus passes cookie 34/34, date 26/26, qs 29/29. [Main and integration evidence](tests/integration/cowlib/README.md#main-integration-and-cookiedate-upstream-suites--2026-10-12). |
 | **PropEr 1.5.0** (`5640d0715d4b346676267504d8e84398e2a29f75`) | **Tested — scoped pass** (native generation/shrinking probe) | 2026-10-15; main `4e14b65` plus `lists:sublist/2`; macOS arm64; build/reference OTP 29; pinned OTP 27.3 `rand` and `ordsets` | Real native generators/shrinkers: three seeds repeated twice, **600 composite trials**, **18 failing/shrinking quickchecks**, **36 counterexample/boundary replays** per engine. Complete generated/shrink traces match BEAM; integer/list/binary minima are 10, `[0,0,0]`, `<<0,0,0>>`. `lists:sublist/2` regression passes on both engines. Explicit BEAM build-time preparation and external dependencies were required; since 2026-12-08 the original sources build natively without preparation ([generated-function probe evidence](tests/integration/proper/native-transforms-evidence.json)), and this generation probe was not rerun that way. No full PropEr, native Cowlib property-suite or other-platform claim; OTP 28/29 `rand` still needs zipped generators. [Reproduction and limits](tests/integration/proper/README.md), [generation evidence](tests/integration/proper/generation-evidence.json), [initial bootstrap](tests/integration/proper/bootstrap-evidence.json). |
 | **PropEr 1.5.0 — Erlang types in native properties** (`5640d0715d4b346676267504d8e84398e2a29f75`) | **Tested — scoped pass** | Linux x86-64; Rust 1.100.0; OTP 27.3.4.6 | From pristine sources, both engines agree on the message, macro and opaque-constructor properties and the deliberately false control. The native run reports `missing_constructor_specs` for an exported opaque with missing or incomplete constructor metadata instead of testing with a different generator. [Recorded verdicts](tests/integration/proper/native-type-results.md#proper-typed-message-run), [type syntax coverage and reproduction](tests/integration/proper/README.md#erlang-types-in-native-properties). |
-| **Erlang library corpus — OTP coverage** (41 libraries at pinned commits) | **Not working yet** (static coverage only; 382 of 1,432 probed OTP calls missing) | 2026-12-31; development build with the SQL and fast_xml transforms; macOS arm64; OTP 29 | Thirteen libraries resolve fully. Ejabberd stops on a record wildcard diagnostic; fast_xml reaches unresolved generator tooling calls. [Current measurement](#otp-coverage--2026-12-31); [2026-12-27 baseline](#otp-coverage--2026-12-27). |
+| **Erlang library corpus — OTP coverage** (41 libraries at pinned commits) | **Not working yet** (static coverage only; 382 of 1,432 probed OTP calls missing) | 2027-01-01; development build that accepts record wildcards in constructions that name every field; macOS arm64; OTP 29 | Thirteen libraries resolve fully, and none stops before the call check. Ejabberd reaches its call check with 172 missing calls; fast_xml reaches unresolved generator tooling calls. [Current measurement](#otp-coverage--2027-01-01); [2026-12-31 measurement](#otp-coverage--2026-12-31); [2026-12-27 baseline](#otp-coverage--2026-12-27). |
 | **Cowboy 2.23.0** (`58363252df392d3b24fd680c01fd2994828a599f`) | **Tested — scoped pass** (plain-HTTP and HTTPS hello) | 2026-12-29; main `9c806f0d`; macOS 27 arm64; Rust 1.100.0; OTP 29.1.3 | Pinned Cowboy, Ranch and Cowlib build with deferred undefined calls; none of them is in `ssl`. Native Nera and BEAM both pass the hello, keep-alive, 404, concurrent-client and listener-stop checks on a plain-HTTP and an HTTPS listener at once, with TLS 1.2 and TLS 1.3 requests. HTTP/2, client certificates, production TLS, full upstream suites and other platforms remain unverified. [Pins, commands and scope](#cowboy-plain-http-and-https-hello--2026-12-29). |
 | **Poolboy 1.5.2** (`29be47db8c2be38b18c908e43a80ebb7b9b6116b`) | **Tested — scoped pass** | 2026-12-14; macOS arm64; Rust 1.100.0; OTP 29.1.3 | The same pinned dependency and lifecycle fixture pass natively and on OTP. Covers checkout/checkin, capacity, overflow retirement, borrower exit, worker replacement and monitored shutdown. [Original errors, commands and limits](#poolboy-152-worker-lifecycle). |
 | **OneCached** (upstream revision not pinned in the restart baseline) | **Historical — needs revalidation** | Historical performance runs; not revalidated in the 2026-10-10 restart baseline | Native execution and benchmarking are described in the [performance record](docs/ONECACHED_PERFORMANCE_PLAN.md). The [restart assessment](docs/PROJECT_STATUS.md) requires pinned sources, dependencies and reproducible build/start/stop commands; external-module tests remain skipped there. These results are not a current release gate. |
@@ -1336,6 +1336,25 @@ On the same platform and OTP version, the Cowlib 2.22.0 canonical demo
 comparison (`python3 scripts/test-cowlib-demo.py`) still reports its two
 known byte-order differences: `cookie.setcookie` and
 `http.merge_pseudo_headers`. All other lines match.
+
+## OTP coverage — 2027-01-01
+
+A release build that accepts a record wildcard in a construction that names
+every field, as OTP 29 does, was measured on macOS arm64 with OTP 29 using
+`scripts/otp_coverage.py` and the same pinned corpus. The totals match the
+2026-12-31 run: 382 of 1,432 probed OTP functions missing and 13 of 41
+libraries fully resolved. No library stops before the call check now, against
+one on 2026-12-31.
+
+`nera check` no longer stops ejabberd at `ejabberd_router_multicast.erl`, whose
+match specification heads such as
+`#route_multicast{pid = Pid, domain = LDomain, _ = '_'}` name both fields of
+the record. It reaches the call check: all 594 errors it reports are
+unresolved or undefined function calls. Ejabberd's 172 missing calls are in
+tiers B, T, X and Y. The same wildcard in a pattern is still an error, as in
+OTP; `crates/nera/tests/record_wildcard_otp.rs` compares both uses with OTP
+29's `erlc`. Fast_xml's `fxml_gen.erl` is unchanged at 93 missing functions.
+Static resolution is not a claim that either library runs.
 
 ## OTP coverage — 2026-12-31
 
