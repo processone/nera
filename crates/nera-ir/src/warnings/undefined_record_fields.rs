@@ -81,9 +81,16 @@ fn check_field(
     diagnostics.push(diag);
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum FieldList {
+    Expression,
+    Pattern,
+}
+
 fn check_fields(
     rec_def: &ast::RecordDef,
     fields: impl Iterator<Item = (Option<AtomId>, Span)> + Clone,
+    list: FieldList,
     atom_names: &HashMap<AtomId, String>,
     diagnostics: &mut Vec<Diagnostic>,
 ) {
@@ -96,16 +103,19 @@ fn check_fields(
                 name.and_then(|id| atom_names.get(&id))
                     .is_some_and(|s| s == "_")
             });
-            let omitted_field = rec_def
-                .fields
-                .iter()
-                .any(|def| !fields.clone().any(|(name, _)| name == Some(def.name)));
+            // OTP rejects a wildcard that initializes no field only in a pattern.
+            // A construction that names every field accepts it and never evaluates it.
+            let initializes_nothing = list == FieldList::Pattern
+                && rec_def
+                    .fields
+                    .iter()
+                    .all(|def| fields.clone().any(|(name, _)| name == Some(def.name)));
             if quoted_underscore {
                 diagnostics.push(
                     Diagnostic::error_at("'_' cannot be used with the record wildcard", span)
                         .with_code("duplicate_record_wildcard"),
                 );
-            } else if wildcard_seen || !omitted_field {
+            } else if wildcard_seen || initializes_nothing {
                 diagnostics.push(
                     Diagnostic::error_at("'_' initializes no omitted fields", span)
                         .with_code("unused_record_wildcard"),
@@ -133,6 +143,7 @@ fn check_expr(
                 check_fields(
                     rec_def,
                     fields.iter().map(|f| (f.field_name, f.field_name_span)),
+                    FieldList::Expression,
                     atom_names,
                     diagnostics,
                 );
@@ -152,6 +163,7 @@ fn check_expr(
                 check_fields(
                     rec_def,
                     fields.iter().map(|f| (f.field_name, f.field_name_span)),
+                    FieldList::Expression,
                     atom_names,
                     diagnostics,
                 );
@@ -400,6 +412,7 @@ fn check_pattern(
                 check_fields(
                     rec_def,
                     fields.iter().map(|f| (f.field_name, f.field_name_span)),
+                    FieldList::Pattern,
                     atom_names,
                     diagnostics,
                 );
