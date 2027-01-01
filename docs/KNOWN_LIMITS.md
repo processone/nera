@@ -260,7 +260,8 @@ platform and scope.
   is skipped. The `ms_transform` rewrite handles common `ets:fun2ms/1` forms,
   but not all OTP match-spec syntax; untranslated calls raise `badarg`. Default
   `tab2file/2` and `file2tab/1` use OTP disk-log framing, limited to Nera's
-  supported external-term types. Dumps reject values that Nera cannot preserve.
+  supported external-term types for rows. Like OTP, the reader does not restore
+  the old table identifier, owner, or heir, even for dumps from another node.
   `ets:setopts/2` accepts one heir option at a time. `ets:new/2` without
   `named_table` and a successful `ets:whereis/1` return integer table identifiers
   where BEAM returns references.

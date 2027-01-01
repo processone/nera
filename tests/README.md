@@ -916,6 +916,7 @@ without comparing report headers:
 |------------------|---------------------------------------|------------|
 | `ets_basic.erl`  | ETS new/insert/lookup/delete/tab2list | ~15        |
 | `ets_give_away_recipient.erl` | Self, non-PID and exited recipients raise `badarg` without changing the owner or sending a self-notification; the original owner's exit frees the table name. PIDs encoded with a different node or creation cannot alias a live local recipient. Run `test(beam)` on OTP 29, where those PIDs decode but the transfer is rejected. | Completion checked |
+| `ets_file2tab_compat.erl` | Opens default-format OTP 29 dumps made with and without a node name, restoring the rows and table options but not the old owner or heir. The named-node fixture was written by `ets:tab2file/2` after loading the original sample on a non-listening named node and setting a live heir. Also run on BEAM. | Two dumps and a missing-file check |
 | `ets_poolboy_queries.erl` | Exact checkout/monitor reference matching, numeric binding order, tuple projections and lifetime after deleting the table; direct and dynamic calls on native and BEAM | Completion checked |
 | `ets_keypos.erl` | ETS keypos and named tables           | ~8         |
 | `ets_heir.erl` | Live heirs inherit ownership, contents and GC-safe gift data before EXIT/DOWN for named/unnamed tables of all four types; normal, reason, kill and cascade exits; dead/self/none heirs, explicit deletion, legacy options, manual transfer and 100 concurrent heir exits; same fixture on BEAM | 32 transfers + lifecycle cases |
