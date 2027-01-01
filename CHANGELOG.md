@@ -22,6 +22,12 @@ remain at version 0.1.2. The earlier `v0.1.2-experimental` prerelease is separat
   interface that is up is now also `running`, as OTP reports it. On Windows
   the addresses come from `GetAdaptersAddresses`, each with the netmask of
   the shortest prefix holding it, as in OTP.
+- A process woken from `erlang:hibernate/3` now makes its call as
+  `erlang:apply/3` does, so it reaches BIFs and native calls such as
+  `file:write_file/2`. As on BEAM, a function the module does not export, or
+  one that does not exist, now exits with `undef`. Before, the wake ran
+  private functions, and any other function, BIFs and native calls included,
+  printed a "function not found" line and exited with `badarg`.
 - On Linux and macOS, a connect to a listener's port after `gen_tcp:close/1`
   returns is now refused with `{error, econnrefused}`, as in OTP. The
   listener used to stay open until the runtime's socket thread closed it a

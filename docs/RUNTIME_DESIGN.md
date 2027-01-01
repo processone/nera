@@ -714,7 +714,8 @@ scheduler. Each entry records whether the module exports the function;
 `-compile(export_all)` counts as exporting it. External calls such as
 `apply/3` and `spawn/3` reach only exported entries. `spawn/3` starts an
 exported function directly; anything else, such as a BIF or a native call like
-`file:write_file/2`, runs through `apply/3` in the new process.
+`file:write_file/2`, runs through `apply/3` in the new process. A process
+woken from `erlang:hibernate/3` makes its call the same way.
 
 ### 11.2 C-ABI Bridge
 
