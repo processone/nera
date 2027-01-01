@@ -15,6 +15,12 @@ remain at version 0.1.2. The earlier `v0.1.2-experimental` prerelease is separat
   the missing call, `{M, F, Args, []}`, as in OTP 29. The trace used to hold
   only the caller's frames, so a process spawned on a missing function
   exited with `{undef, []}` instead of `{undef, [{M, F, Args, []}]}`.
+- A process woken from `erlang:hibernate/3` now makes its call as
+  `erlang:apply/3` does, so it reaches BIFs and native calls such as
+  `file:write_file/2`. As on BEAM, a function the module does not export, or
+  one that does not exist, now exits with `undef`. Before, the wake ran
+  private functions, and any other function, BIFs and native calls included,
+  printed a "function not found" line and exited with `badarg`.
 - On Linux and macOS, a connect to a listener's port after `gen_tcp:close/1`
   returns is now refused with `{error, econnrefused}`, as in OTP. The
   listener used to stay open until the runtime's socket thread closed it a

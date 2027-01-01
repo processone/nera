@@ -709,6 +709,7 @@ pub unsafe extern "C" fn nera_rt_send_tuple(
 // (BIFs, native-only exports such as file:write_file/2, and functions that do
 // not exist) dispatches through apply/3 inside the child, so spawn reaches
 // exactly what apply/3 reaches and fails in the child with undef otherwise.
+// A process woken from erlang:hibernate/3 makes its call the same way.
 enum SpawnMfaEntry {
     Compiled(crate::process::ErlFn, Vec<ErlTerm>),
     Apply {
@@ -719,21 +720,64 @@ enum SpawnMfaEntry {
 }
 
 impl SpawnMfaEntry {
+    // `args` gives the proper list of `arg_terms`, needed only for apply/3.
+    fn new(
+        mod_id: u32,
+        fun_id: u32,
+        arg_terms: Vec<ErlTerm>,
+        args: impl FnOnce(&[ErlTerm]) -> ErlTerm,
+    ) -> Self {
+        let arity = arg_terms.len() as u32;
+        // spawn/3 is an external call, like apply/3: private definitions, such
+        // as the read_file/1 helper in the file module, are out of its reach.
+        match global_function_table().lookup_exported(mod_id, fun_id, arity) {
+            Some(func) => Self::Compiled(func, arg_terms),
+            None => Self::Apply {
+                module: ErlTerm::atom(mod_id),
+                function: ErlTerm::atom(fun_id),
+                args: args(&arg_terms),
+            },
+        }
+    }
+
     // The spawning caller must keep every source argument live until copied.
     // The child's heap must already be the one it keeps, such as spawn_opt's
     // min_heap_size heap.
     unsafe fn init(self, process: &mut Process) {
-        match self {
-            Self::Compiled(func, args) => unsafe {
-                init_spawn_mfa(process, func, args);
+        // The caller can collect or exit while the child is running or before
+        // its first slice, so the child owns its arguments first.
+        let owned = match self {
+            Self::Compiled(func, mut args) => {
+                unsafe {
+                    deep_copy_terms(&mut args, &mut process.heap);
+                }
+                Self::Compiled(func, args)
+            }
+            Self::Apply {
+                module,
+                function,
+                args,
+            } => Self::Apply {
+                module,
+                function,
+                args: unsafe { deep_copy_term(args, &mut process.heap) },
             },
+        };
+        owned.start(process);
+    }
+
+    // Every argument must already live on the process's heap.
+    fn start(self, process: &mut Process) {
+        match self {
+            Self::Compiled(func, args) => {
+                process.initial_fn = Some(func);
+                process.initial_args = args;
+            }
             Self::Apply {
                 module,
                 function,
                 args,
             } => {
-                // The caller can collect or exit before the child dispatches.
-                let args = unsafe { deep_copy_term(args, &mut process.heap) };
                 process.initial_fn = Some(spawn_apply_entry);
                 process.initial_args = vec![module, function, args];
             }
@@ -749,20 +793,6 @@ impl SpawnMfaEntry {
     }
 }
 
-// The child must own its arguments before it is scheduled: the caller may
-// collect or exit while the child is running or before its first slice.
-unsafe fn init_spawn_mfa(
-    process: &mut Process,
-    func: crate::process::ErlFn,
-    mut args: Vec<ErlTerm>,
-) {
-    unsafe {
-        deep_copy_terms(&mut args, &mut process.heap);
-    }
-    process.initial_fn = Some(func);
-    process.initial_args = args;
-}
-
 // Args must be a live term owned by the spawning caller.
 unsafe fn spawn_mfa_entry(mod_id: u32, fun_id: u32, args: ErlTerm) -> Option<SpawnMfaEntry> {
     let mut arg_terms = Vec::new();
@@ -776,19 +806,31 @@ unsafe fn spawn_mfa_entry(mod_id: u32, fun_id: u32, args: ErlTerm) -> Option<Spa
     if !current.is_nil() {
         return None;
     }
-    let arity = arg_terms.len() as u32;
-    // spawn/3 is an external call, like apply/3: private definitions, such as
-    // the read_file/1 helper in the file module, are out of its reach.
-    Some(
-        match global_function_table().lookup_exported(mod_id, fun_id, arity) {
-            Some(func) => SpawnMfaEntry::Compiled(func, arg_terms),
-            None => SpawnMfaEntry::Apply {
-                module: ErlTerm::atom(mod_id),
-                function: ErlTerm::atom(fun_id),
-                args,
-            },
-        },
-    )
+    Some(SpawnMfaEntry::new(mod_id, fun_id, arg_terms, |_| args))
+}
+
+/// Set up the call a process woken from `erlang:hibernate/3` makes, on its
+/// fresh heap. As on BEAM, it is the external call spawn/3 starts with: it
+/// reaches BIFs and native calls, and a private or missing function exits
+/// with `undef`.
+pub(crate) fn init_hibernate_wake(
+    process: &mut Process,
+    mod_id: u32,
+    fun_id: u32,
+    args: Vec<crate::message::MessageFragment>,
+) {
+    let arg_terms: Vec<ErlTerm> = args
+        .into_iter()
+        .map(|arg| arg.copy_to_heap(&mut process.heap))
+        .collect();
+    let heap = &mut process.heap;
+    let entry = SpawnMfaEntry::new(mod_id, fun_id, arg_terms, |terms| {
+        terms
+            .iter()
+            .rev()
+            .fold(ErlTerm::nil(), |tail, &head| heap.alloc_cons(head, tail))
+    });
+    entry.start(process);
 }
 
 unsafe extern "C" fn spawn_apply_entry(ctx: *mut ProcessContext, args: *const u64, arity: u32) {

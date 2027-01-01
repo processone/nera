@@ -17,12 +17,14 @@ test() ->
     end, [apply, qualified_apply, module, function, both, static, tail_apply, tail_remote, remote_fun]),
     %% spawn_link/3, spawn_monitor/3 and spawn_opt/4 start the child with an
     %% external call, so a private function is undef there. spawn/3 shares
-    %% their entry.
+    %% their entry, and a process woken from erlang:hibernate/3 makes the same
+    %% call.
     lists:foreach(fun(Kind) ->
         {undef, _} = spawn_reason(Kind, private_callback, []),
         {undef, _} = spawn_reason(Kind, callback, [request]),
         normal = spawn_reason(Kind, callback, [request, state, context])
-    end, [spawn_link, spawn_monitor, spawn_opt]),
+    end, [spawn_link, spawn_monitor, spawn_opt, hibernate]),
+    woke = hibernated(erlang, exit, [woke]),
     %% Local calls and local funs still have access to private functions.
     private = private_callback(),
     request = callback(request),
@@ -132,6 +134,14 @@ spawn_reason(spawn_monitor, Function, Args) ->
     down(Pid, Ref);
 spawn_reason(spawn_opt, Function, Args) ->
     {Pid, Ref} = spawn_opt(?MODULE, Function, Args, [monitor]),
+    down(Pid, Ref);
+spawn_reason(hibernate, Function, Args) -> hibernated(?MODULE, Function, Args).
+
+%% wake reaches the child before or after it hibernates; either way it wakes.
+hibernated(Module, Function, Args) ->
+    {Pid, Ref} = spawn_monitor(fun () -> erlang:hibernate(Module, Function, Args)
+            end),
+    Pid ! wake,
     down(Pid, Ref).
 
 down(Pid, Ref) ->

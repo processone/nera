@@ -217,7 +217,7 @@ Maintainers with OTP 29.0.4 installed can verify the catalogue with
 | demonitor/2         | ✅      | `flush` and `info` options |
 | process_flag/2      | ✅      | trap_exit, fullsweep_after, max_heap_size (integer or default-policy size map); nondefault kill/logging/shared-binary policies remain unsupported |
 | garbage_collect/0   | ✅      | Full collection after saving compiled roots; returns true on resumption. Other arities are not implemented. |
-| hibernate/3         | ✅      | Shrink heap to zero, wake on message      |
+| hibernate/3         | ✅      | Shrink heap to zero, wake on message; the wake call is dispatched as `spawn/3` |
 | spawn_opt/2         | ✅      | Closures and external funs + options (link, monitor, heap); nonzero arity fails with child badarity |
 | spawn_opt/4         | ✅      | Dispatched as `spawn/3` + options         |
 | put/2               | ✅      | Exact (`=:=`) keys, including numeric types within compounds; returns old value or `undefined` |

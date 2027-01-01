@@ -2004,58 +2004,9 @@ fn worker_loop(
             REDUCTION_LIMIT
         };
 
-        // Wake from hibernate: if this process has a pending hibernate MFA,
-        // resolve the function and set up initial_fn/initial_args.
+        // Wake from hibernate: make the call erlang:hibernate/3 named.
         if let Some((mod_id, fun_id, args)) = proc.hibernate_mfa.take() {
-            let arity = args.len() as u32;
-            if let Some(func) = crate::entry::global_function_table().lookup(mod_id, fun_id, arity)
-            {
-                // Deep-copy args to the (fresh) process heap
-                let mut heap_args = Vec::with_capacity(args.len());
-                for arg in args {
-                    let copied = arg.copy_to_heap(&mut proc.heap);
-                    heap_args.push(copied);
-                }
-                proc.initial_fn = Some(func);
-                proc.initial_args = heap_args;
-            } else {
-                // Function not found: kill the process
-                eprintln!(
-                    "Hibernate wake: function not found: {}:{}/{}",
-                    crate::atom_table::global_atom_table()
-                        .resolve(mod_id)
-                        .unwrap_or_else(|| "?".to_string()),
-                    crate::atom_table::global_atom_table()
-                        .resolve(fun_id)
-                        .unwrap_or_else(|| "?".to_string()),
-                    arity
-                );
-                proc.exit_reason = Some(crate::term::ErlTerm::atom(crate::atom_table::ATOM_BADARG));
-                let (_, monitors_in) = proc.publish_exit(&timer_wheel, &process_table);
-                runnable_count.fetch_sub(1, Ordering::AcqRel);
-                let pid = proc.id;
-                let exit_reason = proc.exit_reason.unwrap();
-                let links = std::mem::take(&mut proc.otp.links);
-                drop(proc);
-                cleanup_dead_process(
-                    pid,
-                    exit_reason,
-                    links,
-                    monitors_in,
-                    &process_table,
-                    &injector,
-                    &runnable_count,
-                    &alive_count,
-                    &any_crash,
-                    &initial_pid,
-                    &registered_names,
-                    &timer_wheel,
-                    &io_pool,
-                    #[cfg(mio_supported)]
-                    &reactor,
-                );
-                continue;
-            }
+            crate::ffi::process::init_hibernate_wake(&mut proc, mod_id, fun_id, args);
         }
 
         // Run one slice.
