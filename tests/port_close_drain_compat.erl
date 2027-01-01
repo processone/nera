@@ -27,20 +27,31 @@ test() ->
     ok.
 
 open_output(Path) ->
-    Command = case os:type() of
-        {win32, _} -> "more > " ++ Path;
-        _ -> "cat > " ++ Path
-    end,
-    open_port({spawn, Command}, [binary]).
+    case os:type() of
+        {win32, _} ->
+            Command = os:find_executable("cmd"),
+            open_port({spawn_executable, Command},
+                      [binary, {args, ["/C", "more > " ++ Path]}]);
+        _ ->
+            open_port({spawn, "cat > " ++ Path}, [binary])
+    end.
 
 await_output(Path, Attempts) when Attempts > 0 ->
     case file:read_file(Path) of
         {ok, Bytes} ->
             case binary:replace(Bytes, <<"\r">>, <<>>, [global]) of
-                <<"first\nsecond\nthird\n">> -> ok;
+                <<"first\nsecond\nthird\n", Rest/binary>> ->
+                    case trailing_newlines(Rest) of
+                        true -> ok;
+                        false -> {unexpected_port_output, Bytes}
+                    end;
                 _ -> receive after 10 -> await_output(Path, Attempts - 1) end
             end;
         _ -> receive after 10 -> await_output(Path, Attempts - 1) end
     end;
 await_output(Path, 0) ->
     {incomplete_port_output, Path, file:read_file(Path)}.
+
+trailing_newlines(<<>>) -> true;
+trailing_newlines(<<"\n", Rest/binary>>) -> trailing_newlines(Rest);
+trailing_newlines(_) -> false.

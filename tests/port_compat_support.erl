@@ -1,5 +1,5 @@
 -module(port_compat_support).
--export([open/0, executable/0, read_bytes/3]).
+-export([open/0, executable/0, read_line/2]).
 
 open() ->
     Command = case os:type() of {win32, _} -> "more"; _ -> "cat" end,
@@ -11,8 +11,11 @@ executable() ->
         _ -> {os:find_executable("cat"), []}
     end.
 
-read_bytes(_, Count, Bytes) when byte_size(Bytes) >= Count -> Bytes;
-read_bytes(Port, Count, Bytes) ->
-    receive
-        {Port, {data, Data}} -> read_bytes(Port, Count, <<Bytes/binary, Data/binary>>)
+read_line(Port, Bytes) ->
+    case binary:match(Bytes, <<"\n">>) of
+        nomatch ->
+            receive
+                {Port, {data, Data}} -> read_line(Port, <<Bytes/binary, Data/binary>>)
+            end;
+        _ -> binary:replace(Bytes, <<"\r">>, <<>>, [global])
     end.

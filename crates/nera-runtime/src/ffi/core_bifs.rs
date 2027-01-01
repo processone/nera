@@ -383,7 +383,7 @@ fn find_executable(name: &str) -> Option<std::path::PathBuf> {
         }
     };
     #[cfg(windows)]
-    let suffixes: &[&str] = &["", ".exe", ".bat", ".cmd"];
+    let suffixes: &[&str] = &["", ".exe", ".com", ".bat", ".cmd"];
     #[cfg(not(windows))]
     let suffixes: &[&str] = &[""];
     let candidates = |dir: &std::path::Path| {
