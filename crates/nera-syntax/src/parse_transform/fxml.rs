@@ -1,6 +1,6 @@
 use super::{intern, resolve, Rewrite};
 use crate::ast::{
-    AtomId, BinOp, CallTarget, CatchClass, Expr, FunRefTarget, Guard, Pattern, UnaryOp,
+    AtomId, BinOp, CallTarget, CatchClass, CharLiteral, Expr, FunRefTarget, Guard, Pattern, UnaryOp,
 };
 use crate::lexer::Lexer;
 use crate::parser::pattern_span;
@@ -354,6 +354,31 @@ impl Fxml<'_> {
         self.tree(kind, data, span, anchor)
     }
 
+    fn character(&mut self, literal: &CharLiteral, span: Span) -> Expr {
+        let value = self.primitive(
+            "char",
+            Expr::Integer(literal.codepoint, span),
+            literal.annotation,
+        );
+        literal.signs.iter().fold(value, |value, &(op, anchor)| {
+            self.prefix(op, value, span, anchor)
+        })
+    }
+
+    fn prefix(&mut self, op: UnaryOp, value: Expr, span: Span, anchor: Span) -> Expr {
+        let name = match op {
+            UnaryOp::Pos => "+",
+            UnaryOp::Neg => "-",
+            UnaryOp::Not => "not",
+            UnaryOp::Bnot => "bnot",
+        };
+        let operator = self.atom(name, span);
+        let operator = self.tree("operator", operator, span, anchor);
+        let tag = self.atom("prefix_expr", span);
+        let data = Expr::Tuple(vec![tag, operator, value], span);
+        self.tree("prefix_expr", data, span, anchor)
+    }
+
     fn pattern(&mut self, pattern: &Pattern) -> Option<Expr> {
         let span = pattern_span(pattern);
         match pattern {
@@ -364,6 +389,7 @@ impl Fxml<'_> {
             Pattern::Variable(id, _) => Some(self.primitive("var", Expr::Atom(*id, span), span)),
             Pattern::Atom(id, _) => self.expression(&Expr::Atom(*id, span)),
             Pattern::Integer(value, _) => self.expression(&Expr::Integer(*value, span)),
+            Pattern::Char(literal, _) => Some(self.character(literal, span)),
             Pattern::BigInteger(value, _) => {
                 self.expression(&Expr::BigInteger(value.clone(), span))
             }
@@ -575,6 +601,7 @@ impl Fxml<'_> {
             Expr::Integer(value, _) => {
                 Some(self.primitive("integer", Expr::Integer(*value, span), span))
             }
+            Expr::Char(literal, _) => Some(self.character(literal, span)),
             Expr::BigInteger(value, _) => {
                 Some(self.primitive("integer", Expr::BigInteger(value.clone(), span), span))
             }
@@ -772,17 +799,7 @@ impl Fxml<'_> {
             }
             Expr::UnaryOp(op, value, operation) => {
                 let value = self.expression(value)?;
-                let name = match op {
-                    UnaryOp::Pos => "+",
-                    UnaryOp::Neg => "-",
-                    UnaryOp::Not => "not",
-                    UnaryOp::Bnot => "bnot",
-                };
-                let operator = self.atom(name, span);
-                let operator = self.tree("operator", operator, span, operation.anchor);
-                let tag = self.atom("prefix_expr", span);
-                let data = Expr::Tuple(vec![tag, operator, value], span);
-                Some(self.tree("prefix_expr", data, span, operation.anchor))
+                Some(self.prefix(*op, value, span, operation.anchor))
             }
             Expr::Catch(value, _) => {
                 let value = self.expression(value)?;

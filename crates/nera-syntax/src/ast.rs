@@ -131,6 +131,7 @@ pub enum Pattern {
     Variable(AtomId, Span),
     /// An integer literal pattern.
     Integer(i64, Span),
+    Char(CharLiteral, Span),
     /// Canonical decimal integer outside i64.
     BigInteger(String, Span),
     /// A float literal pattern.
@@ -168,6 +169,45 @@ pub enum Pattern {
     },
 }
 
+impl Pattern {
+    pub(crate) fn small_integer(&self) -> Option<i64> {
+        match self {
+            Self::Integer(n, _) => Some(*n),
+            Self::Char(literal, _) => Some(literal.integer_value()),
+            _ => None,
+        }
+    }
+}
+
+/// The code point and the annotations OTP retains in a quoted character.
+/// Signs are stored from the literal outward, so lowering can use a constant
+/// without losing the operator nodes a parse transform sees.
+#[derive(Debug, Clone)]
+pub struct CharLiteral {
+    pub(crate) codepoint: i64,
+    pub(crate) annotation: Span,
+    pub(crate) signs: Vec<(UnaryOp, Span)>,
+}
+
+impl CharLiteral {
+    pub fn integer_value(&self) -> i64 {
+        self.signs.iter().fold(
+            self.codepoint,
+            |n, (sign, _)| {
+                if *sign == UnaryOp::Neg {
+                    -n
+                } else {
+                    n
+                }
+            },
+        )
+    }
+
+    pub fn has_sign(&self) -> bool {
+        !self.signs.is_empty()
+    }
+}
+
 /// A single field in a map pattern: `KeyExpr := ValuePattern`.
 #[derive(Debug, Clone)]
 pub struct MapPatternField {
@@ -203,6 +243,7 @@ pub struct OperationSpan {
 #[derive(Debug)]
 pub enum Expr {
     Integer(i64, Span),
+    Char(CharLiteral, Span),
     /// Canonical decimal integer outside i64.
     BigInteger(String, Span),
     Float(f64, Span),
@@ -308,6 +349,7 @@ impl Expr {
             | Expr::Binary(_, s)
             | Expr::Remote(_, _, s) => s.expression,
             Expr::Integer(_, s)
+            | Expr::Char(_, s)
             | Expr::BigInteger(_, s)
             | Expr::Float(_, s)
             | Expr::Atom(_, s)
@@ -339,6 +381,14 @@ impl Expr {
         }
     }
 
+    pub fn small_integer(&self) -> Option<i64> {
+        match self {
+            Self::Integer(n, _) => Some(*n),
+            Self::Char(literal, _) => Some(literal.integer_value()),
+            _ => None,
+        }
+    }
+
     /// The elements of a list in order, then the expression that ends it:
     /// `Nil`, or the tail written after `|`. Only a `Cons` has parts; any
     /// other expression is its own single part.
@@ -359,6 +409,7 @@ impl Clone for Expr {
     fn clone(&self) -> Self {
         match self {
             Expr::Integer(value, span) => Expr::Integer(*value, *span),
+            Expr::Char(literal, span) => Expr::Char(literal.clone(), *span),
             Expr::BigInteger(digits, span) => Expr::BigInteger(digits.clone(), *span),
             Expr::Float(value, span) => Expr::Float(*value, *span),
             Expr::Atom(atom, span) => Expr::Atom(*atom, *span),

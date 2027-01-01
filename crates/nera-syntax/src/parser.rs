@@ -1626,6 +1626,10 @@ impl<'src> Parser<'src> {
             // into their base would leave the `#` outside the operand.
             if !matches!(self.tokens.get(self.pos + 1), Some((Token::Hash, _))) {
                 let literal = match self.peek_token() {
+                    Some((Token::Char(codepoint), span)) => Some(Expr::Char(
+                        self.char_literal(*codepoint, Some((UnaryOp::Neg, anchor))),
+                        span_start.merge(*span),
+                    )),
                     Some((Token::Integer(n), span)) => {
                         Some(Expr::Integer(-n, span_start.merge(*span)))
                     }
@@ -1862,7 +1866,11 @@ impl<'src> Parser<'src> {
                 Ok(Expr::Integer(n, span))
             }
 
-            // ── Float literal ──
+            Token::Char(codepoint) => {
+                let literal = self.char_literal(codepoint, None);
+                self.advance();
+                Ok(Expr::Char(literal, span))
+            }
             Token::BigInteger(value) => {
                 self.advance();
                 Ok(Expr::BigInteger(value, span))
@@ -2207,7 +2215,7 @@ impl<'src> Parser<'src> {
                         // Check if the token after 'maybe' can start a maybe body expression
                         matches!(
                             next,
-                            Token::Integer(_) | Token::BigInteger(_) | Token::Float(_) | Token::Atom | Token::QuotedAtom
+                            Token::Integer(_) | Token::Char(_) | Token::BigInteger(_) | Token::Float(_) | Token::Atom | Token::QuotedAtom
                         | Token::Variable | Token::String | Token::TripleString | Token::KwTrue | Token::KwFalse
                         | Token::KwCase | Token::KwIf | Token::KwReceive | Token::KwNot
                         | Token::KwBnot | Token::KwCatch | Token::KwFun | Token::KwModule
@@ -2469,6 +2477,7 @@ impl<'src> Parser<'src> {
         matches!(
             self.tokens[self.pos].0,
             Token::Integer(_)
+                | Token::Char(_)
                 | Token::BigInteger(_)
                 | Token::Float(_)
                 | Token::Atom
@@ -2644,6 +2653,7 @@ impl<'src> Parser<'src> {
     fn is_integer_literal(&self, pattern: &Pattern) -> bool {
         let span = match pattern {
             Pattern::Integer(_, span) | Pattern::BigInteger(_, span) => span,
+            Pattern::Char(literal, _) => return !literal.has_sign(),
             Pattern::MacroCall { .. } => return true,
             _ => return false,
         };
@@ -2693,7 +2703,10 @@ impl<'src> Parser<'src> {
             );
             if !arithmetic
                 || info.left_bp < min_bp
-                || !matches!(lhs, Pattern::Integer(..) | Pattern::Float(..))
+                || !matches!(
+                    lhs,
+                    Pattern::Integer(..) | Pattern::Char(..) | Pattern::Float(..)
+                )
             {
                 break;
             }
@@ -2738,6 +2751,11 @@ impl<'src> Parser<'src> {
             Token::Integer(n) => {
                 self.advance();
                 Ok(Pattern::Integer(n, span))
+            }
+            Token::Char(codepoint) => {
+                let literal = self.char_literal(codepoint, None);
+                self.advance();
+                Ok(Pattern::Char(literal, span))
             }
             Token::BigInteger(value) => {
                 self.advance();
@@ -2815,8 +2833,14 @@ impl<'src> Parser<'src> {
             Token::Plus | Token::Minus => {
                 // Signed numeric literal pattern.
                 let negative = tok == Token::Minus;
+                let anchor = self.stacktrace_span(self.pos);
                 self.advance();
-                if let Some((Token::Integer(n), int_span)) = self.peek_token() {
+                if let Some(&(Token::Char(codepoint), char_span)) = self.peek_token() {
+                    let op = if negative { UnaryOp::Neg } else { UnaryOp::Pos };
+                    let literal = self.char_literal(codepoint, Some((op, anchor)));
+                    self.advance();
+                    Ok(Pattern::Char(literal, span.merge(char_span)))
+                } else if let Some((Token::Integer(n), int_span)) = self.peek_token() {
                     let n = *n;
                     let int_span = *int_span;
                     self.advance();
@@ -2989,6 +3013,7 @@ impl<'src> Parser<'src> {
             self.tokens[self.pos].0,
             Token::Variable
                 | Token::Integer(_)
+                | Token::Char(_)
                 | Token::BigInteger(_)
                 | Token::Float(_)
                 | Token::Atom
@@ -3069,6 +3094,7 @@ impl<'src> Parser<'src> {
                 Ok(Pattern::Variable(id, span))
             }
             Expr::Integer(n, span) => Ok(Pattern::Integer(n, span)),
+            Expr::Char(literal, span) => Ok(Pattern::Char(literal, span)),
             Expr::BigInteger(n, span) => Ok(Pattern::BigInteger(n, span)),
             Expr::Float(f, span) => Ok(Pattern::Float(f, span)),
             Expr::Atom(id, span) => Ok(Pattern::Atom(id, span)),
@@ -3272,10 +3298,16 @@ impl<'src> Parser<'src> {
                 },
             )
         } else if self.check(&Token::Minus) {
-            self.record_annotation(self.stacktrace_span(self.pos));
+            let anchor = self.stacktrace_span(self.pos);
+            self.record_annotation(anchor);
             let neg_start = self.current_span();
             self.advance();
-            if let Some((Token::Integer(n), int_span)) = self.peek_token() {
+            if let Some(&(Token::Char(codepoint), char_span)) = self.peek_token() {
+                let literal = self.char_literal(codepoint, Some((UnaryOp::Neg, anchor)));
+                self.record_annotation(literal.annotation);
+                self.advance();
+                Expr::Char(literal, neg_start.merge(char_span))
+            } else if let Some((Token::Integer(n), int_span)) = self.peek_token() {
                 let n = *n;
                 let int_span = *int_span;
                 self.record_annotation(self.stacktrace_span(self.pos));
@@ -3482,9 +3514,9 @@ impl<'src> Parser<'src> {
                 let span = start.merge(end);
 
                 // Optimise: if all static, use the compact Remote variant
-                if let (Expr::Atom(f, _), Expr::Integer(a, _)) = (&fun_expr, &arity_expr) {
+                if let (Expr::Atom(f, _), Some(a)) = (&fun_expr, arity_expr.small_integer()) {
                     return Ok(Expr::FunRef(
-                        FunRefTarget::Remote(first_id, *f, *a as u32),
+                        FunRefTarget::Remote(first_id, *f, a as u32),
                         span,
                     ));
                 }
@@ -3499,8 +3531,8 @@ impl<'src> Parser<'src> {
             } else if self.eat(&Token::Slash) {
                 // fun name/arity
                 let tok = &self.tokens[self.pos].0;
-                if let Token::Integer(n) = tok {
-                    let arity = *n as u32;
+                if let Some(n) = tok.small_integer() {
+                    let arity = n as u32;
                     self.advance();
                     let end = self.prev_span();
                     return Ok(Expr::FunRef(
@@ -3598,6 +3630,11 @@ impl<'src> Parser<'src> {
                 let n = *n;
                 self.advance();
                 Ok(Expr::Integer(n, self.prev_span()))
+            }
+            Token::Char(codepoint) => {
+                let literal = self.char_literal(*codepoint, None);
+                self.advance();
+                Ok(Expr::Char(literal, self.prev_span()))
             }
             Token::BigInteger(n) => {
                 let n = n.clone();
@@ -4372,7 +4409,7 @@ impl<'src> Parser<'src> {
                 position: self.current_span().start,
             });
         }
-        if let Token::Integer(n) = self.tokens[self.pos].0 {
+        if let Some(n) = self.tokens[self.pos].0.small_integer() {
             self.advance();
             Ok(n)
         } else {
@@ -4382,6 +4419,15 @@ impl<'src> Parser<'src> {
                 span: self.current_span(),
                 hint: None,
             })
+        }
+    }
+
+    fn char_literal(&self, codepoint: i64, sign: Option<(UnaryOp, Span)>) -> CharLiteral {
+        CharLiteral {
+            codepoint,
+            // epp annotates a macro's literal at the invocation, not the definition.
+            annotation: self.stacktrace_span(self.pos),
+            signs: sign.into_iter().collect(),
         }
     }
 
@@ -4456,6 +4502,10 @@ fn transform_location(
 fn unary_plus_expr(operand: Expr, span: OperationSpan) -> Expr {
     match operand {
         Expr::Integer(value, _) => Expr::Integer(value, span.expression),
+        Expr::Char(mut literal, _) => {
+            literal.signs.push((UnaryOp::Pos, span.anchor));
+            Expr::Char(literal, span.expression)
+        }
         Expr::BigInteger(value, _) => Expr::BigInteger(value, span.expression),
         Expr::Float(value, _) => Expr::Float(value, span.expression),
         other => Expr::UnaryOp(UnaryOp::Pos, Box::new(other), span),
@@ -4471,6 +4521,7 @@ pub fn pattern_span(pat: &Pattern) -> Span {
         Pattern::Wildcard(s)
         | Pattern::Variable(_, s)
         | Pattern::Integer(_, s)
+        | Pattern::Char(_, s)
         | Pattern::BigInteger(_, s)
         | Pattern::Float(_, s)
         | Pattern::Atom(_, s)
@@ -4493,30 +4544,29 @@ pub fn pattern_span(pat: &Pattern) -> Span {
 /// Evaluate `lhs op rhs` for numeric literal patterns, as erl_lint and
 /// erl_eval do for the constant expressions allowed in patterns.
 fn fold_pattern_arithmetic(op: BinOp, lhs: &Pattern, rhs: &Pattern, span: Span) -> Option<Pattern> {
-    match (lhs, rhs) {
-        (Pattern::Integer(a, _), Pattern::Integer(b, _)) => {
+    match (lhs.small_integer(), rhs.small_integer()) {
+        (Some(a), Some(b)) => {
             let value = match op {
-                BinOp::Add => a.checked_add(*b)?,
-                BinOp::Sub => a.checked_sub(*b)?,
-                BinOp::Mul => a.checked_mul(*b)?,
-                BinOp::IntDiv => a.checked_div(*b)?,
-                BinOp::Rem => a.checked_rem(*b)?,
+                BinOp::Add => a.checked_add(b)?,
+                BinOp::Sub => a.checked_sub(b)?,
+                BinOp::Mul => a.checked_mul(b)?,
+                BinOp::IntDiv => a.checked_div(b)?,
+                BinOp::Rem => a.checked_rem(b)?,
                 BinOp::Band => a & b,
                 BinOp::Bor => a | b,
                 BinOp::Bxor => a ^ b,
                 BinOp::Bsl => a
-                    .checked_shl(u32::try_from(*b).ok()?)
-                    .filter(|v| v >> *b == *a)?,
-                BinOp::Bsr => a >> u32::try_from(*b).ok()?.min(63),
+                    .checked_shl(u32::try_from(b).ok()?)
+                    .filter(|v| v >> b == a)?,
+                BinOp::Bsr => a >> u32::try_from(b).ok()?.min(63),
                 _ => return None,
             };
             Some(Pattern::Integer(value, span))
         }
-        (Pattern::Float(_, _), _) | (_, Pattern::Float(_, _)) => {
+        _ => {
             let number = |p: &Pattern| match p {
-                Pattern::Integer(n, _) => Some(*n as f64),
                 Pattern::Float(f, _) => Some(*f),
-                _ => None,
+                _ => p.small_integer().map(|n| n as f64),
             };
             let (a, b) = (number(lhs)?, number(rhs)?);
             let value = match op {
@@ -4527,7 +4577,6 @@ fn fold_pattern_arithmetic(op: BinOp, lhs: &Pattern, rhs: &Pattern, span: Span) 
             };
             value.is_finite().then_some(Pattern::Float(value, span))
         }
-        _ => None,
     }
 }
 
@@ -4549,7 +4598,7 @@ mod tests {
     #[test]
     fn literal_space_character_from_otp_sources() {
         let tokens = Lexer::lex_all("$ ").unwrap();
-        assert!(matches!(tokens[0].0, Token::Integer(32)));
+        assert!(matches!(tokens[0].0, Token::Char(32)));
     }
 
     #[test]
@@ -5129,19 +5178,19 @@ Example "name" \_test, 1.0.
         assert!(
             matches!(map, Expr::UnaryOp(UnaryOp::Neg, operand, _)
                 if matches!(operand.as_ref(), Expr::MapUpdate(base, ..)
-                    if matches!(base.as_ref(), Expr::Integer(CHAR_A, _)))),
+                    if base.small_integer() == Some(CHAR_A))),
             "{map:?}"
         );
         assert!(
             matches!(update, Expr::UnaryOp(UnaryOp::Neg, operand, _)
                 if matches!(operand.as_ref(), Expr::RecordUpdate { base, .. }
-                    if matches!(base.as_ref(), Expr::Integer(CHAR_A, _)))),
+                    if base.small_integer() == Some(CHAR_A))),
             "{update:?}"
         );
         assert!(
             matches!(access, Expr::UnaryOp(UnaryOp::Neg, operand, _)
                 if matches!(operand.as_ref(), Expr::RecordAccess { base, .. }
-                    if matches!(base.as_ref(), Expr::Integer(CHAR_A, _)))),
+                    if base.small_integer() == Some(CHAR_A))),
             "{access:?}"
         );
     }

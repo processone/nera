@@ -381,6 +381,7 @@ fn check_expr(
         // Leaf nodes — no sub-expressions to check.
         ast::Expr::Variable(_, _)
         | ast::Expr::Integer(_, _)
+        | ast::Expr::Char(_, _)
         | ast::Expr::BigInteger(_, _)
         | ast::Expr::Float(_, _)
         | ast::Expr::Atom(_, _)
@@ -454,6 +455,7 @@ fn check_pattern(
         ast::Pattern::Variable(_, _)
         | ast::Pattern::Wildcard(_)
         | ast::Pattern::Integer(_, _)
+        | ast::Pattern::Char(_, _)
         | ast::Pattern::BigInteger(_, _)
         | ast::Pattern::Float(_, _)
         | ast::Pattern::Atom(_, _)

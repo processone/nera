@@ -312,11 +312,11 @@ impl IrBuilder {
                                 // Integer/float/binary segment: compute total_bits = size * unit
                                 let seg_total_bits = match &seg.size {
                                     Some(size_expr) => {
-                                        if let ast::Expr::Integer(n, _) = size_expr.as_ref() {
+                                        if let Some(n) = size_expr.small_integer() {
                                             // Match the pattern compiler's checked size range.
                                             // An impossible size never reaches this body; use
                                             // the same 2^60 cap as the matcher's fixed tails.
-                                            let bits = checked_pattern_segment_bits(*n, unit)
+                                            let bits = checked_pattern_segment_bits(n, unit)
                                                 .unwrap_or(BINARY_PATTERN_SIZE_LIMIT);
                                             self.emit_const(Literal::Integer(bits))
                                         } else {
@@ -463,6 +463,7 @@ impl IrBuilder {
             // Literal patterns and wildcards don't bind variables
             ast::Pattern::Wildcard(_)
             | ast::Pattern::Integer(_, _)
+            | ast::Pattern::Char(_, _)
             | ast::Pattern::BigInteger(_, _)
             | ast::Pattern::Float(_, _)
             | ast::Pattern::Atom(_, _)
@@ -590,6 +591,7 @@ impl IrBuilder {
             }
             // Literal patterns don't bind variables (matching is done elsewhere)
             ast::Pattern::Integer(_, _)
+            | ast::Pattern::Char(_, _)
             | ast::Pattern::BigInteger(_, _)
             | ast::Pattern::Float(_, _)
             | ast::Pattern::Atom(_, _)

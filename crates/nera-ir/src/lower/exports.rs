@@ -254,6 +254,7 @@ impl LaterUses {
                 live.insert(*name);
             }
             ast::Expr::Integer(..)
+            | ast::Expr::Char(..)
             | ast::Expr::BigInteger(..)
             | ast::Expr::Float(..)
             | ast::Expr::Atom(..)
@@ -460,6 +461,7 @@ impl LaterUses {
             },
             ast::Pattern::Wildcard(_)
             | ast::Pattern::Integer(..)
+            | ast::Pattern::Char(..)
             | ast::Pattern::BigInteger(..)
             | ast::Pattern::Float(..)
             | ast::Pattern::Atom(..)

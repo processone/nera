@@ -16,6 +16,9 @@ remain at version 0.1.2. The earlier `v0.1.2-experimental` prerelease is separat
   was rejected in a clause head and could never match in a match expression.
   In clause heads, `"ab" ++ Rest = Whole` now binds `Whole` to the whole
   argument rather than the tail, as in OTP; use parentheses to alias the tail.
+- fast_xml's `fxml_gen_pt` now quotes Erlang character literals such as `$a`
+  as `{char, Position, 97}` rather than `{integer, Position, 97}`, matching
+  OTP 29. Outside quotation, characters still work as integers.
 - Inside the `?AST` markers of fast_xml's `fxml_gen_pt` parse transform, map
   patterns such as `#{name := N}` and string prefix patterns such as
   `"xmlns:" ++ Prefix` are now quoted as OTP 29 quotes them. Before, a marker

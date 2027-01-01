@@ -264,10 +264,10 @@ mod tests {
         assert_eq!(
             kinds,
             vec![
-                Token::Integer(97), // $a
-                Token::Integer(90), // $Z
-                Token::Integer(48), // $0
-                Token::Integer(64), // $@
+                Token::Char(97), // $a
+                Token::Char(90), // $Z
+                Token::Char(48), // $0
+                Token::Char(64), // $@
             ]
         );
     }
@@ -279,11 +279,11 @@ mod tests {
         assert_eq!(
             kinds,
             vec![
-                Token::Integer(10), // $\n
-                Token::Integer(9),  // $\t
-                Token::Integer(13), // $\r
-                Token::Integer(92), // $\\
-                Token::Integer(32), // $\s
+                Token::Char(10), // $\n
+                Token::Char(9),  // $\t
+                Token::Char(13), // $\r
+                Token::Char(92), // $\\
+                Token::Char(32), // $\s
             ]
         );
     }
@@ -384,7 +384,7 @@ mod tests {
         ] {
             assert_eq!(
                 Lexer::lex_all(source).unwrap(),
-                vec![(Token::Integer(value), Span::new(0, source.len()))]
+                vec![(Token::Char(value), Span::new(0, source.len()))]
             );
         }
     }
@@ -409,7 +409,7 @@ mod tests {
         ] {
             assert_eq!(
                 Lexer::lex_all(source).unwrap(),
-                vec![(Token::Integer(value), Span::new(0, source.len()))]
+                vec![(Token::Char(value), Span::new(0, source.len()))]
             );
         }
     }
@@ -420,7 +420,7 @@ mod tests {
             assert_eq!(
                 Lexer::lex_all(source).unwrap(),
                 vec![
-                    (Token::Integer(value), Span::new(0, end)),
+                    (Token::Char(value), Span::new(0, end)),
                     (Token::Integer(following), Span::new(end, source.len())),
                 ]
             );
@@ -448,14 +448,14 @@ mod tests {
         ] {
             assert_eq!(
                 Lexer::lex_all(source).unwrap(),
-                vec![(Token::Integer(value), Span::new(0, source.len()))],
+                vec![(Token::Char(value), Span::new(0, source.len()))],
                 "{source}"
             );
         }
         assert_eq!(
             Lexer::lex_all(r"$\x414").unwrap(),
             vec![
-                (Token::Integer(65), Span::new(0, 5)),
+                (Token::Char(65), Span::new(0, 5)),
                 (Token::Integer(4), Span::new(5, 6)),
             ]
         );

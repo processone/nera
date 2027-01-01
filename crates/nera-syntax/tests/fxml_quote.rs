@@ -573,3 +573,39 @@ fn fast_xml_empty_maps_and_tuples_stay_leaves_as_in_otp_29() {
         "{tree,case_expr,{attr,{4,58},[],none},{case_expr,{var,{4,63},M},[{tree,clause,{attr,{4,68},[],none},{clause,[{tuple,{4,68},[]}],none,[{tree,map_expr,{attr,{4,75},[],none},{map_expr,{var,{4,74},M},[]}}]}}]}}]"
     ));
 }
+
+#[test]
+fn fast_xml_character_literals_match_otp_29() {
+    let source = concat!(
+        "-module(fxml_chars_probe).\n",
+        "-compile({parse_transform, fxml_gen_pt}).\n",
+        "-define(AST(E), ast__mark_(E)).\n",
+        "-define(LETTER, $a).\n",
+        "-export([forms/0]).\n",
+        "forms() ->\n",
+        "    [?AST({?LETTER, 97, $\\n, $é, -$a, +$a}),\n",
+        "     ?AST($a = Subject),\n",
+        "     ?AST(fun(-$a) -> negative; ($\\n) -> newline end),\n",
+        "     ?AST(+ +$a = Counter)].\n",
+    );
+    let mut preproc = Preprocessor::new(source, Path::new("fxml_chars_probe.erl"));
+    let tokens = preproc.process(Lexer::lex_all(source).unwrap()).unwrap();
+    let combined = preproc.take_combined_source();
+    let mut parser = Parser::with_preprocessed(&combined, tokens, Default::default());
+    let result = parser.parse_module();
+    assert!(result.errors.is_empty(), "{:?}", result.errors);
+    let mut module = result.module;
+    parser.apply_parse_transforms(&mut module, &|_, _| false);
+    assert_eq!(literal_form(&module.functions[0].clauses[0].body[0], &parser), concat!(
+        "[{tree,tuple,{attr,{7,11},[],none},[{char,{7,13},97},{integer,{7,21},97},{char,{7,25},10},{char,{7,30},233},",
+        "{tree,prefix_expr,{attr,{7,34},[],none},{prefix_expr,{tree,operator,{attr,{7,34},[],none},-},{char,{7,35},97}}},",
+        "{tree,prefix_expr,{attr,{7,39},[],none},{prefix_expr,{tree,operator,{attr,{7,39},[],none},+},{char,{7,40},97}}}]},",
+        "{tree,match_expr,{attr,{8,11},[],none},{match_expr,{char,{8,11},97},{var,{8,16},Subject}}},",
+        "{tree,fun_expr,{attr,{9,11},[],none},[{tree,clause,{attr,{9,14},[],none},{clause,[",
+        "{tree,prefix_expr,{attr,{9,15},[],none},{prefix_expr,{tree,operator,{attr,{9,15},[],none},-},{char,{9,16},97}}}],none,[{atom,{9,23},negative}]}},",
+        "{tree,clause,{attr,{9,33},[],none},{clause,[{char,{9,34},10}],none,[{atom,{9,42},newline}]}}]},",
+        "{tree,match_expr,{attr,{10,11},[],none},{match_expr,",
+        "{tree,prefix_expr,{attr,{10,11},[],none},{prefix_expr,{tree,operator,{attr,{10,11},[],none},+},",
+        "{tree,prefix_expr,{attr,{10,13},[],none},{prefix_expr,{tree,operator,{attr,{10,13},[],none},+},{char,{10,14},97}}}}},{var,{10,19},Counter}}}]"
+    ));
+}

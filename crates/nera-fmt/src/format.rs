@@ -801,9 +801,10 @@ impl<'src> Formatter<'src> {
         match pat {
             Pattern::Wildcard(_) => text("_"),
             Pattern::Variable(id, _) => text(self.atom_str(*id).to_string()),
-            Pattern::Integer(_, span) | Pattern::BigInteger(_, span) | Pattern::Float(_, span) => {
-                text(self.verbatim_span(*span))
-            }
+            Pattern::Integer(_, span)
+            | Pattern::Char(_, span)
+            | Pattern::BigInteger(_, span)
+            | Pattern::Float(_, span) => text(self.verbatim_span(*span)),
             Pattern::Atom(id, _) => self.format_atom(*id),
             Pattern::String(s, _) => text(format!("\"{}\"", escape_string(s))),
             Pattern::Tuple(elems, span) => {
@@ -905,7 +906,10 @@ impl<'src> Formatter<'src> {
 
     fn format_expr_inner(&mut self, expr: &Expr) -> Doc {
         match expr {
-            Expr::Integer(_, span) | Expr::BigInteger(_, span) | Expr::Float(_, span) => {
+            Expr::Integer(_, span)
+            | Expr::Char(_, span)
+            | Expr::BigInteger(_, span)
+            | Expr::Float(_, span) => {
                 // Preserve separators, bases, characters and float exponents.
                 text(self.verbatim_span(*span))
             }
@@ -964,13 +968,18 @@ impl<'src> Formatter<'src> {
                     operand.as_ref(),
                     Expr::BinOp(..) | Expr::Match(..) | Expr::Send(..) | Expr::Catch(..)
                 ) || (*op == UnaryOp::Pos
-                    && matches!(operand.as_ref(), Expr::UnaryOp(UnaryOp::Pos, ..)))
+                    && match operand.as_ref() {
+                        Expr::UnaryOp(UnaryOp::Pos, ..) => true,
+                        Expr::Char(_, span) => self.span_text(*span).starts_with('+'),
+                        _ => false,
+                    })
                     || (*op == UnaryOp::Neg
                         && match operand.as_ref() {
                             Expr::UnaryOp(UnaryOp::Neg, ..) => true,
                             // Numeric literals retain their source spelling, including
                             // the minus on integer -0 and arbitrary-size integers.
                             Expr::Integer(_, span)
+                            | Expr::Char(_, span)
                             | Expr::BigInteger(_, span)
                             | Expr::Float(_, span) => self.span_text(*span).starts_with('-'),
                             _ => false,
@@ -1420,9 +1429,8 @@ impl<'src> Formatter<'src> {
             | Expr::Maybe { .. }
             | Expr::Fun(..) => false,
             // A digit before `#` starts a based integer such as 16#FF.
-            Expr::Integer(_, span) | Expr::BigInteger(_, span) => {
-                !self.span_text(*span).starts_with('$')
-            }
+            Expr::Integer(..) | Expr::BigInteger(..) => true,
+            Expr::Char(literal, _) => literal.has_sign(),
             // A signed float is a folded unary operator: -1.0#{} negates the update.
             Expr::Float(_, span) => self.span_text(*span).starts_with(['-', '+']),
             Expr::Map(..) | Expr::MapUpdate(..) => !map,
@@ -2592,6 +2600,7 @@ fn needs_parens_in_bin_segment(expr: &Expr) -> bool {
     !matches!(
         expr,
         Expr::Integer(_, _)
+            | Expr::Char(_, _)
             | Expr::BigInteger(_, _)
             | Expr::Float(_, _)
             | Expr::Atom(_, _)

@@ -256,6 +256,7 @@ fn collect_calls_in_expr(expr: &ast::Expr, calls: &mut HashSet<(AtomId, u32)>) {
         // Leaf nodes
         ast::Expr::Variable(_, _)
         | ast::Expr::Integer(_, _)
+        | ast::Expr::Char(_, _)
         | ast::Expr::BigInteger(_, _)
         | ast::Expr::Float(_, _)
         | ast::Expr::Atom(_, _)

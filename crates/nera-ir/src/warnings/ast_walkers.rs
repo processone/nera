@@ -20,6 +20,7 @@ pub(super) fn collect_pattern_bindings_with_spans(
         }
         ast::Pattern::Wildcard(_)
         | ast::Pattern::Integer(_, _)
+        | ast::Pattern::Char(_, _)
         | ast::Pattern::BigInteger(_, _)
         | ast::Pattern::Float(_, _)
         | ast::Pattern::Atom(_, _)
@@ -75,6 +76,7 @@ pub(crate) fn collect_pattern_bindings(pat: &ast::Pattern, bound: &mut HashSet<A
         }
         ast::Pattern::Wildcard(_)
         | ast::Pattern::Integer(_, _)
+        | ast::Pattern::Char(_, _)
         | ast::Pattern::BigInteger(_, _)
         | ast::Pattern::Float(_, _)
         | ast::Pattern::Atom(_, _)
@@ -235,6 +237,7 @@ fn collect_refs(expr: &ast::Expr, refs: &mut HashSet<AtomId>, scoping: RefScopin
             refs.insert(*id);
         }
         ast::Expr::Integer(_, _)
+        | ast::Expr::Char(_, _)
         | ast::Expr::BigInteger(_, _)
         | ast::Expr::Float(_, _)
         | ast::Expr::Atom(_, _)
@@ -572,6 +575,7 @@ pub(super) fn collect_pattern_var_ids(pat: &Pattern, ids: &mut Vec<AtomId>) {
         Pattern::Variable(id, _) => ids.push(*id),
         Pattern::Wildcard(_)
         | Pattern::Integer(_, _)
+        | Pattern::Char(_, _)
         | Pattern::BigInteger(_, _)
         | Pattern::Float(_, _)
         | Pattern::Atom(_, _)

@@ -259,6 +259,10 @@ impl<'a, 'tokens, 'source> Forms<'a, 'tokens, 'source> {
             Expr::Atom(name, _) => self.form("atom", vec![Expr::Atom(*name, self.span)]),
             Expr::Variable(name, _) => self.form("var", vec![Expr::Atom(*name, self.span)]),
             Expr::Integer(n, _) => self.form("integer", vec![Expr::Integer(*n, self.span)]),
+            Expr::Char(literal, _) => self.form(
+                "integer",
+                vec![Expr::Integer(literal.integer_value(), self.span)],
+            ),
             Expr::BigInteger(n, _) => {
                 self.form("integer", vec![Expr::BigInteger(n.clone(), self.span)])
             }
@@ -366,7 +370,11 @@ impl<'a, 'tokens, 'source> Forms<'a, 'tokens, 'source> {
                     self.form("var", vec![var])
                 }
             }
-            Token::Integer(_) | Token::BigInteger(_) | Token::Minus | Token::Plus => {
+            Token::Integer(_)
+            | Token::Char(_)
+            | Token::BigInteger(_)
+            | Token::Minus
+            | Token::Plus => {
                 let first = self.integer(tok)?;
                 if self.eat(&Token::DotDot) {
                     let (upper, _) = self.take()?;
@@ -517,7 +525,9 @@ impl<'a, 'tokens, 'source> Forms<'a, 'tokens, 'source> {
             _ => (false, tok),
         };
         let value = match tok {
-            Token::Integer(n) => Expr::Integer(if negative { -*n } else { *n }, self.span),
+            Token::Integer(n) | Token::Char(n) => {
+                Expr::Integer(if negative { -*n } else { *n }, self.span)
+            }
             Token::BigInteger(n) => Expr::BigInteger(
                 if negative { format!("-{n}") } else { n.clone() },
                 self.span,

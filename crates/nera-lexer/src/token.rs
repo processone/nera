@@ -32,7 +32,10 @@ pub enum Token {
     Comment,
     // ── Literals ──────────────────────────────────────────────
     /// Integer literal, e.g. `42`, `0`, `-3` (negation handled in parser).
-    /// Also handles character literals (`$a`, `$\n`) and base-N integers (`16#FF`).
+    /// Also covers base-N integers (`16#FF`).
+    Integer(i64),
+
+    /// Character literal, e.g. `$a` or `$\n`.
     // Each alternative spans exactly one escape sequence: ordinary, octal,
     // two hexadecimal digits, braced hexadecimal or control. `parse_char_escape`
     // decodes it or rejects it as OTP does (`$\x{110000}`, `$\^1`).
@@ -43,7 +46,7 @@ pub enum Token {
     // A `$\x` or `$\^` that no escape above completes, such as `$\x4g`.
     #[regex(r"\$\\[x^]", illegal_char_escape)]
     #[regex(r"\$(?:[^\\\s]|[ \t])", parse_char_literal)]
-    Integer(i64),
+    Char(i64),
 
     /// Intermediate numeric token, normalized by the lexer wrapper.
     #[regex(r"[0-9][0-9_]*(?:#[0-9a-zA-Z_]+)?", parse_number)]
@@ -345,11 +348,20 @@ impl Token {
         }
     }
 
+    /// The integer value for grammar positions that also accept characters.
+    pub fn small_integer(&self) -> Option<i64> {
+        match self {
+            Self::Integer(n) | Self::Char(n) => Some(*n),
+            _ => None,
+        }
+    }
+
     /// Human-readable description of a token, for error messages.
     pub fn description(&self) -> &'static str {
         match self {
             Token::Comment => "comment",
             Token::Integer(_) | Token::BigInteger(_) | Token::Number(_) => "integer",
+            Token::Char(_) => "character",
             Token::Float(_) => "float",
             Token::Atom => "atom",
             Token::QuotedAtom => "quoted atom",

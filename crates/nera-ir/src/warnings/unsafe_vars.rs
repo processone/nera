@@ -678,6 +678,7 @@ fn check_unsafe_in_subexprs(
 
         // Leaf nodes.
         ast::Expr::Integer(_, _)
+        | ast::Expr::Char(_, _)
         | ast::Expr::BigInteger(_, _)
         | ast::Expr::Float(_, _)
         | ast::Expr::Atom(_, _)

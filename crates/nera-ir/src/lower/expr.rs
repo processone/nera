@@ -54,6 +54,7 @@ impl IrBuilder {
     pub fn lower_expr(&mut self, expr: &ast::Expr, is_tail: bool) -> Result<VarId, LowerError> {
         match expr {
             ast::Expr::Integer(val, _) => Ok(self.emit_const(Literal::Integer(*val))),
+            ast::Expr::Char(lit, _) => Ok(self.emit_const(Literal::Integer(lit.integer_value()))),
             ast::Expr::BigInteger(val, _) => Ok(self.emit_const(Literal::BigInteger(val.clone()))),
 
             ast::Expr::Float(val, _) => Ok(self.emit_const(Literal::Float(*val))),
@@ -1258,6 +1259,7 @@ impl IrBuilder {
         if !matches!(
             expr,
             ast::Expr::Integer(..)
+                | ast::Expr::Char(..)
                 | ast::Expr::BigInteger(..)
                 | ast::Expr::Float(..)
                 | ast::Expr::Atom(..)
@@ -1427,10 +1429,8 @@ impl IrBuilder {
                 // Constant valid sizes need no runtime validation. Every dynamic
                 // segment is checked before multiplication or summing, so a
                 // negative size cannot be hidden by another positive segment.
-                let known_size = size_const.or(match seg.size.as_deref() {
-                    Some(ast::Expr::Integer(n, _)) => Some(*n),
-                    _ => None,
-                });
+                let known_size =
+                    size_const.or_else(|| seg.size.as_deref().and_then(ast::Expr::small_integer));
                 let known_bits = known_size
                     .filter(|&n| n >= 0)
                     .and_then(|n| n.checked_mul(unit))
@@ -2008,6 +2008,7 @@ impl IrBuilder {
             // Literals, variables, type tests are safe
             ast::Expr::Atom(_, _)
             | ast::Expr::Integer(_, _)
+            | ast::Expr::Char(_, _)
             | ast::Expr::BigInteger(_, _)
             | ast::Expr::Float(_, _)
             | ast::Expr::String(_, _)

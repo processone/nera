@@ -271,6 +271,7 @@ fn collect_record_refs_in_expr(expr: &ast::Expr, used: &mut HashSet<AtomId>) {
         // Leaf nodes
         ast::Expr::Variable(_, _)
         | ast::Expr::Integer(_, _)
+        | ast::Expr::Char(_, _)
         | ast::Expr::BigInteger(_, _)
         | ast::Expr::Float(_, _)
         | ast::Expr::Atom(_, _)
@@ -331,6 +332,7 @@ fn collect_record_refs_in_pattern(pat: &ast::Pattern, used: &mut HashSet<AtomId>
         ast::Pattern::Variable(_, _)
         | ast::Pattern::Wildcard(_)
         | ast::Pattern::Integer(_, _)
+        | ast::Pattern::Char(_, _)
         | ast::Pattern::BigInteger(_, _)
         | ast::Pattern::Float(_, _)
         | ast::Pattern::Atom(_, _)

@@ -168,7 +168,7 @@ fn eval_condition(
                 BinOp::Xor => return Some(eval_condition(a, names)? ^ eval_condition(b, names)?),
                 _ => {}
             }
-            let (Expr::Integer(a, _), Expr::Integer(b, _)) = (&**a, &**b) else {
+            let (Some(a), Some(b)) = (a.small_integer(), b.small_integer()) else {
                 return None;
             };
             Some(match op {
@@ -1878,7 +1878,7 @@ impl<'src> Preprocessor<'src> {
 
     fn stringify_token(token: &Token, raw: &str) -> String {
         match token {
-            Token::Integer(value) if raw.starts_with('$') => {
+            Token::Char(value) => {
                 let c = char::from_u32(*value as u32).unwrap();
                 if c == ' ' {
                     return "$\\s".into();

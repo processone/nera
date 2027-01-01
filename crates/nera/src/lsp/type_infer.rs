@@ -159,7 +159,9 @@ fn infer_type_from_pattern(pat: &ast::Pattern, source: &str) -> HeuristicType {
     match pat {
         ast::Pattern::Wildcard(_) => HeuristicType::Term,
         ast::Pattern::Variable(_, _) => HeuristicType::Term,
-        ast::Pattern::Integer(_, _) | ast::Pattern::BigInteger(_, _) => HeuristicType::Integer,
+        ast::Pattern::Integer(_, _) | ast::Pattern::Char(_, _) | ast::Pattern::BigInteger(_, _) => {
+            HeuristicType::Integer
+        }
         ast::Pattern::Float(_, _) => HeuristicType::Float,
         ast::Pattern::Atom(_, span) => {
             let text = span_text(source, *span);
@@ -214,7 +216,9 @@ fn infer_type_from_expr(
     clause_patterns: &[ast::Pattern],
 ) -> HeuristicType {
     match expr {
-        ast::Expr::Integer(_, _) | ast::Expr::BigInteger(_, _) => HeuristicType::Integer,
+        ast::Expr::Integer(_, _) | ast::Expr::Char(_, _) | ast::Expr::BigInteger(_, _) => {
+            HeuristicType::Integer
+        }
         ast::Expr::Float(_, _) => HeuristicType::Float,
         ast::Expr::Atom(_, span) => {
             let text = span_text(source, *span);

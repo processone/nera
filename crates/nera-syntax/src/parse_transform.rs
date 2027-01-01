@@ -214,6 +214,7 @@ fn walk(rewrite: &mut impl Rewrite, expr: &mut Expr) {
 fn walk_children(rewrite: &mut impl Rewrite, expr: &mut Expr) {
     match expr {
         Expr::Integer(..)
+        | Expr::Char(..)
         | Expr::BigInteger(..)
         | Expr::Float(..)
         | Expr::Atom(..)
@@ -717,12 +718,13 @@ impl Rewrite for RecordForms {
                 let term = self.take_term(args);
                 self.record_test(term, record, size, span)
             }
-            ((name, 3), [_, Expr::Atom(record, _), Expr::Integer(size, _)])
-                if name == self.is_record && *size >= 1 =>
-            {
-                let (record, size) = (*record, *size as usize);
+            ((name, 3), [_, Expr::Atom(record, _), size]) if name == self.is_record => {
+                let Some(size) = size.small_integer().filter(|&n| n >= 1) else {
+                    return false;
+                };
+                let record = *record;
                 let term = self.take_term(args);
-                self.record_test(term, record, size, span)
+                self.record_test(term, record, size as usize, span)
             }
             _ => return false,
         };

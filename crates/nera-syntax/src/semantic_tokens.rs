@@ -329,6 +329,7 @@ fn collect_pattern(
         // Literals and wildcards — no semantic tokens needed.
         ast::Pattern::Wildcard(_)
         | ast::Pattern::Integer(_, _)
+        | ast::Pattern::Char(_, _)
         | ast::Pattern::BigInteger(_, _)
         | ast::Pattern::Float(_, _)
         | ast::Pattern::Atom(_, _)
@@ -877,6 +878,7 @@ fn collect_expr(
 
         // Literals — no semantic tokens needed (TextMate handles them).
         ast::Expr::Integer(_, _)
+        | ast::Expr::Char(_, _)
         | ast::Expr::BigInteger(_, _)
         | ast::Expr::Float(_, _)
         | ast::Expr::Atom(_, _)
@@ -1699,7 +1701,7 @@ pub fn collect_fallback_tokens(source: &str) -> Vec<SemanticToken> {
                         modifiers: TokenModifiers::NONE,
                     });
                     i += 3; // skip fun, atom, slash
-                    if i < len && matches!(toks[i].0, Token::Integer(_)) {
+                    if i < len && toks[i].0.small_integer().is_some() {
                         i += 1; // skip arity
                     }
                     continue;
@@ -1722,7 +1724,7 @@ pub fn collect_fallback_tokens(source: &str) -> Vec<SemanticToken> {
                         modifiers: TokenModifiers::NONE,
                     });
                     i += 5; // skip fun, mod, colon, name, slash
-                    if i < len && matches!(toks[i].0, Token::Integer(_)) {
+                    if i < len && toks[i].0.small_integer().is_some() {
                         i += 1; // skip arity
                     }
                     continue;

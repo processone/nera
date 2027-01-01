@@ -194,6 +194,7 @@ fn check_pattern(pat: &ast::Pattern, diagnostics: &mut Vec<Diagnostic>) {
         ast::Pattern::Wildcard(_)
         | ast::Pattern::Variable(..)
         | ast::Pattern::Integer(..)
+        | ast::Pattern::Char(..)
         | ast::Pattern::BigInteger(..)
         | ast::Pattern::Float(..)
         | ast::Pattern::Atom(..)
@@ -426,6 +427,7 @@ fn check_expr(expr: &ast::Expr, diagnostics: &mut Vec<Diagnostic>) {
         ast::Expr::FunRef(ast::FunRefTarget::Local(..) | ast::FunRefTarget::Remote(..), _)
         | ast::Expr::RecordIndex { .. }
         | ast::Expr::Integer(..)
+        | ast::Expr::Char(..)
         | ast::Expr::BigInteger(..)
         | ast::Expr::Float(..)
         | ast::Expr::Atom(..)
@@ -531,7 +533,7 @@ fn validate_segment(
             // OTP warns without rejecting the module. Construction validates
             // widths at runtime, while impossible patterns fall through.
             if let Some(size_expr) = size {
-                if let ast::Expr::Integer(n, _) = size_expr.as_ref() {
+                if let Some(n) = size_expr.small_integer() {
                     let bits = n.checked_mul(i64::from(type_spec.unit.unwrap_or(1)));
                     if !matches!(bits, Some(16 | 32 | 64)) {
                         diagnostics.push(

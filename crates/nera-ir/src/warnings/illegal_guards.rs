@@ -326,6 +326,7 @@ fn check_nested_guards(
         }
         // Leaf nodes: no nested guards possible.
         ast::Expr::Integer(..)
+        | ast::Expr::Char(..)
         | ast::Expr::BigInteger(_, _)
         | ast::Expr::Float(..)
         | ast::Expr::Atom(..)
@@ -395,6 +396,7 @@ fn validate_guard_expr(
         // Always legal in guards:
         ast::Expr::Variable(..)
         | ast::Expr::Integer(..)
+        | ast::Expr::Char(..)
         | ast::Expr::BigInteger(_, _)
         | ast::Expr::Float(..)
         | ast::Expr::Atom(..)

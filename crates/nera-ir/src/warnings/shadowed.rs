@@ -284,6 +284,7 @@ fn check_shadowed_in_expr(
         // Leaf nodes
         ast::Expr::Variable(_, _)
         | ast::Expr::Integer(_, _)
+        | ast::Expr::Char(_, _)
         | ast::Expr::BigInteger(_, _)
         | ast::Expr::Float(_, _)
         | ast::Expr::Atom(_, _)

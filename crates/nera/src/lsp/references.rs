@@ -1219,6 +1219,7 @@ fn collect_call_spans_in_expr(
         }
         // Leaf nodes
         ast::Expr::Integer(..)
+        | ast::Expr::Char(..)
         | ast::Expr::BigInteger(_, _)
         | ast::Expr::Float(..)
         | ast::Expr::Atom(..)
@@ -1483,6 +1484,7 @@ fn collect_record_spans_in_expr(
         }
         // Leaf nodes
         ast::Expr::Integer(..)
+        | ast::Expr::Char(..)
         | ast::Expr::BigInteger(_, _)
         | ast::Expr::Float(..)
         | ast::Expr::Atom(..)

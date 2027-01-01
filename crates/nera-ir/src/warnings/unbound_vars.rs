@@ -305,6 +305,7 @@ fn collect_bindings(expr: &ast::Expr, scope: &mut HashSet<AtomId>, paths: Paths)
         | ast::Expr::BinComp(_, _, _)
         | ast::Expr::Variable(_, _)
         | ast::Expr::Integer(_, _)
+        | ast::Expr::Char(_, _)
         | ast::Expr::BigInteger(_, _)
         | ast::Expr::Float(_, _)
         | ast::Expr::Atom(_, _)
@@ -769,6 +770,7 @@ fn check_unbound_in_expr(
 
         // Leaf nodes — no variable references.
         ast::Expr::Integer(_, _)
+        | ast::Expr::Char(_, _)
         | ast::Expr::BigInteger(_, _)
         | ast::Expr::Float(_, _)
         | ast::Expr::Atom(_, _)
@@ -885,6 +887,7 @@ fn check_unbound_in_pattern_exprs(
         // Literal and wildcard patterns introduce no variables.
         ast::Pattern::Wildcard(_)
         | ast::Pattern::Integer(_, _)
+        | ast::Pattern::Char(_, _)
         | ast::Pattern::BigInteger(_, _)
         | ast::Pattern::Float(_, _)
         | ast::Pattern::Atom(_, _)

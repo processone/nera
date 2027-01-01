@@ -466,7 +466,7 @@ fn compile_single_pattern_impl(
             }
         }
 
-        Pattern::Integer(_, _) | Pattern::BigInteger(_, _) => {
+        Pattern::Integer(_, _) | Pattern::Char(_, _) | Pattern::BigInteger(_, _) => {
             // Test: is_integer(scrutinee) && scrutinee == val
             let test_var = builder.fresh_var();
             builder.emit(Instruction::TypeTest(
@@ -481,6 +481,7 @@ fn compile_single_pattern_impl(
             builder.start_block(eq_block);
             let literal = match pattern {
                 Pattern::Integer(n, _) => Literal::Integer(*n),
+                Pattern::Char(lit, _) => Literal::Integer(lit.integer_value()),
                 Pattern::BigInteger(n, _) => Literal::BigInteger(n.clone()),
                 _ => unreachable!(),
             };
@@ -932,8 +933,8 @@ fn compile_single_pattern_impl(
                         let unit = IrBuilder::effective_unit(&seg.type_spec);
                         let size = match &seg.size {
                             Some(size_expr) => {
-                                if let ast::Expr::Integer(n, _) = size_expr.as_ref() {
-                                    *n
+                                if let Some(n) = size_expr.small_integer() {
+                                    n
                                 } else {
                                     // dynamic size — contributes 0 to min_bits
                                     has_dynamic_size = true;
@@ -1004,13 +1005,12 @@ fn compile_single_pattern_impl(
                     BinSegmentKind::Binary | BinSegmentKind::Bitstring if seg.size.is_none() => 0,
                     _ => {
                         let size = match seg.size.as_deref() {
-                            Some(ast::Expr::Integer(n, _)) => Some(*n),
+                            Some(expr) => expr.small_integer(),
                             None => Some(if seg.type_spec.typ == BinSegmentKind::Float {
                                 64
                             } else {
                                 8
                             }),
-                            _ => None,
                         };
                         size.and_then(|n| n.checked_mul(IrBuilder::effective_unit(&seg.type_spec)))
                             .filter(|n| *n >= 0)
@@ -1239,6 +1239,7 @@ fn compile_single_pattern_impl(
                                 // Don't bind, just skip
                             }
                             Pattern::Integer(_, _)
+                            | Pattern::Char(_, _)
                             | Pattern::BigInteger(_, _)
                             | Pattern::Atom(_, _) => {
                                 seg_scrutinees.push(codepoint);
@@ -1273,8 +1274,8 @@ fn compile_single_pattern_impl(
                         // Compute total bits for this segment: size * unit
                         let known_total_bits: Option<i64> = match &seg.size {
                             Some(size_expr) => {
-                                if let ast::Expr::Integer(n, _) = size_expr.as_ref() {
-                                    checked_pattern_segment_bits(*n, unit)
+                                if let Some(n) = size_expr.small_integer() {
+                                    checked_pattern_segment_bits(n, unit)
                                 } else {
                                     None
                                 }
@@ -1442,6 +1443,7 @@ fn compile_single_pattern_impl(
                                     // Don't bind, just skip
                                 }
                                 Pattern::Integer(_, _)
+                                | Pattern::Char(_, _)
                                 | Pattern::BigInteger(_, _)
                                 | Pattern::Atom(_, _) => {
                                     seg_scrutinees.push(extracted);

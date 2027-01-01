@@ -575,6 +575,7 @@ fn find_in_expr(
         }
         // Leaf nodes — no sub-expressions
         ast::Expr::Integer(..)
+        | ast::Expr::Char(..)
         | ast::Expr::BigInteger(_, _)
         | ast::Expr::Float(..)
         | ast::Expr::Atom(..)
