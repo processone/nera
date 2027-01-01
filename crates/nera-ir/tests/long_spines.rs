@@ -1,5 +1,5 @@
 use nera_ir::{
-    ir::{Instruction, IrModule, TypeTestKind},
+    ir::{Instruction, IrModule, Terminator, TypeTestKind},
     lower::IrBuilder,
     warnings::analyze_module,
 };
@@ -106,6 +106,53 @@ fn lower_long_binary_chains_on_two_mib_stack() {
                     .count(),
                 ops
             );
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+// Generated packet filters read every header comparison through a short-circuit
+// branch, both in guards and in bodies, without one stack frame per operator.
+#[test]
+fn lower_long_short_circuit_chains_on_two_mib_stack() {
+    let ops = 1024;
+    let allowed_codes = (0..=ops)
+        .map(|code| format!("Code =:= {code}"))
+        .collect::<Vec<_>>()
+        .join(" orelse ");
+    let uniform_tags = (1..=ops + 1)
+        .map(|index| format!("element({index}, Tags) =:= Tag"))
+        .collect::<Vec<_>>()
+        .join(" andalso ");
+    let source = format!(
+        "-module(packet_filter). -export([allowed/1, classify/1, uniform/2]).
+         allowed(Code) -> {allowed_codes}.
+         classify(Code) when {allowed_codes} -> accepted;
+         classify(_) -> rejected.
+         uniform(Tag, Tags) -> {uniform_tags}."
+    );
+    std::thread::Builder::new()
+        .stack_size(2 * 1024 * 1024)
+        .spawn(move || {
+            let ir = check_and_lower(&source, "Tag.");
+            assert_eq!(ir.functions.len(), 3);
+            for function in &ir.functions {
+                let branches_over_input = function
+                    .blocks
+                    .iter()
+                    .filter(|block| {
+                        let Terminator::Branch(condition, ..) = block.terminator else {
+                            return false;
+                        };
+                        block.instructions.iter().any(|instruction| {
+                            matches!(instruction, Instruction::BinOp(dst, BinOp::ExactEq, lhs, rhs)
+                                if *dst == condition && (*lhs == function.params[0] || *rhs == function.params[0]))
+                        })
+                    })
+                    .count();
+                assert_eq!(branches_over_input, ops, "{}", function.mangled_name);
+            }
         })
         .unwrap()
         .join()

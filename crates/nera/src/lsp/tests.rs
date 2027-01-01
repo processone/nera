@@ -1,3 +1,6 @@
+#[path = "long_spine_tests.rs"]
+mod long_spine_tests;
+
 use super::check::find_project_root_from;
 use super::cursor::find_cursor_target;
 use super::diagnostics::convert_diagnostic;

@@ -52,7 +52,7 @@ impl MatchSpec<'_> {
 
     fn list(items: Vec<Expr>, span: Span) -> Expr {
         items.into_iter().rev().fold(Expr::Nil(span), |tail, item| {
-            Expr::Cons(Box::new(item), Box::new(tail), span)
+            Expr::Cons(item.into(), tail.into(), span)
         })
     }
 
@@ -100,7 +100,11 @@ impl MatchSpec<'_> {
             Pattern::String(text, span) => Expr::String(text.clone(), *span),
             Pattern::Nil(span) => Expr::Nil(*span),
             Pattern::Tuple(items, span) => Expr::Tuple(items.iter().map(|p| self.pattern(p, vars, false)).collect::<Option<Vec<_>>>()?, *span),
-            Pattern::Cons(head, tail, span) => Expr::Cons(Box::new(self.pattern(head, vars, false)?), Box::new(self.pattern(tail, vars, false)?), *span),
+            Pattern::Cons(head, tail, span) => Expr::Cons(
+                self.pattern(head, vars, false)?.into(),
+                self.pattern(tail, vars, false)?.into(),
+                *span,
+            ),
             Pattern::Match(left, right, _) if whole => {
                 let (name, inner) = match (left.as_ref(), right.as_ref()) {
                     (Pattern::Variable(name, _), inner) | (inner, Pattern::Variable(name, _)) => (*name, inner),
@@ -154,7 +158,11 @@ impl MatchSpec<'_> {
         Some(match key {
             Expr::Variable(name, span) => self.head_variable(*name, *span, vars),
             Expr::Tuple(fields, span) => Expr::Tuple(fields.iter().map(|field| self.head_key(field, vars)).collect::<Option<Vec<_>>>()?, *span),
-            Expr::Cons(head, tail, span) => Expr::Cons(Box::new(self.head_key(head, vars)?), Box::new(self.head_key(tail, vars)?), *span),
+            Expr::Cons(head, tail, span) => Expr::Cons(
+                self.head_key(head, vars)?.into(),
+                self.head_key(tail, vars)?.into(),
+                *span,
+            ),
             Expr::Integer(..)
             | Expr::Char(..)
             | Expr::BigInteger(..)
@@ -207,7 +215,11 @@ impl MatchSpec<'_> {
                 let inner = Expr::Tuple(items.iter().map(|item| self.expression(item, vars)).collect::<Option<Vec<_>>>()?, *span);
                 Expr::Tuple(vec![inner], *span)
             }
-            Expr::Cons(head, tail, span) => Expr::Cons(Box::new(self.expression(head, vars)?), Box::new(self.expression(tail, vars)?), *span),
+            Expr::Cons(head, tail, span) => Expr::Cons(
+                self.expression(head, vars)?.into(),
+                self.expression(tail, vars)?.into(),
+                *span,
+            ),
             Expr::Map(fields, span) => {
                 let mut out = Vec::new();
                 for field in fields {
