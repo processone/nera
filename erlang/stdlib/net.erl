@@ -1,16 +1,14 @@
 -module(net).
 -export([getaddrinfo/2, service_ports/2]).
 
-%% IPv4 results only, one entry per socket type, like the system resolver
-%% returns them.
+%% IPv4 results only, with the socket types of the platform resolver.
 getaddrinfo(Host, Service) ->
     case service_ports(Service, fun(Name, Protocol) -> nera_inet:service(Name, Protocol) end) of
         {ok, Ports} -> addrinfo(Host, Ports);
         error -> {error, service}
     end.
 
-%% Ports is the {Type, Protocol, Port} triples the service has: a number serves
-%% both protocols, a name only those the system lists it for.
+%% Ports holds the {Type, Protocol, Port} triples for the service.
 addrinfo(Host, Ports) ->
     case inet:getaddrs(Host, inet) of
         {ok, Addresses} ->
@@ -25,12 +23,12 @@ addrinfo(Host, Ports) ->
 %% Lookup(Name, "tcp" | "udp") answers {ok, Port} or {error, service}; it is a
 %% parameter so the per-protocol result can be checked against a chosen service
 %% table.
-service_ports(undefined, _Lookup) -> {ok, both(0)};
+service_ports(undefined, _Lookup) -> {ok, unhinted_ports(0)};
 service_ports(Service, Lookup) when is_list(Service), Service =/= [] ->
     case lists:all(fun(C) -> C >= $0 andalso C =< $9 end, Service) of
         true ->
             case list_to_integer(Service) of
-                Port when Port =< 65535 -> {ok, both(Port)};
+                Port when Port =< 65535 -> {ok, unhinted_ports(Port)};
                 _ -> error
             end;
         false ->
@@ -43,4 +41,8 @@ service_ports(Service, Lookup) when is_list(Service), Service =/= [] ->
     end;
 service_ports(_, _) -> error.
 
-both(Port) -> [{dgram, udp, Port}, {stream, tcp, Port}].
+unhinted_ports(Port) ->
+    case os:type() of
+        {win32, _} -> [{any, ip, Port}];
+        _ -> [{dgram, udp, Port}, {stream, tcp, Port}]
+    end.

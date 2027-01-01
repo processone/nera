@@ -99,14 +99,21 @@ lookups() ->
     {ok, Host} = inet:gethostbyname("localhost"),
     hostent = element(1, Host),
     true = lists:member({127, 0, 0, 1}, element(6, Host)),
-    %% Windows BEAM leaves the socket type and protocol unspecified for a numeric service.
-    {SockType, Protocol} = case {os:type(), code:which(nera_wait)} of
-        {{win32, _}, non_existing} -> {any, ip};
-        _ -> {stream, tcp}
+    ok = unhinted_addrinfo("80", 80),
+    ok = unhinted_addrinfo("0", 0),
+    ok = unhinted_addrinfo("65535", 65535),
+    ok = unhinted_addrinfo(undefined, 0),
+    ok.
+
+unhinted_addrinfo(Service, Port) ->
+    Addr = #{family => inet, addr => {127, 0, 0, 1}, port => Port},
+    {ok, Infos} = net:getaddrinfo("127.0.0.1", Service),
+    case os:type() of
+        {win32, _} -> [#{family := inet, socktype := any, protocol := ip, addr := Addr}] = Infos;
+        _ ->
+            [#{protocol := tcp, addr := Addr}] =
+                [Info || #{family := inet, socktype := stream} = Info <- Infos]
     end,
-    {ok, AddrInfo} = net:getaddrinfo("127.0.0.1", "80"),
-    [#{protocol := Protocol, addr := #{family := inet, addr := {127, 0, 0, 1}, port := 80}}] =
-        [A || #{socktype := Type, family := inet} = A <- AddrInfo, Type =:= SockType],
     ok.
 
 timers() ->

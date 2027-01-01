@@ -66,6 +66,10 @@ service_table() ->
     {ok, [{stream, tcp, 8080}]} = net:service_ports("tcponly", Table),
     {ok, [{dgram, udp, 2222}, {stream, tcp, 1111}]} = net:service_ports("split", Table),
     error = net:service_ports("absent", Table),
-    {ok, [{dgram, udp, 80}, {stream, tcp, 80}]} = net:service_ports("80", Table),
+    {ok, Numeric} = net:service_ports("80", Table),
+    case os:type() of
+        {win32, _} -> [{any, ip, 80}] = Numeric;
+        _ -> [{dgram, udp, 80}, {stream, tcp, 80}] = Numeric
+    end,
     error = net:service_ports("65536", Table),
     ok.
