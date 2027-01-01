@@ -30,10 +30,12 @@ unsupported_rules() ->
         ssl:connect("127.0.0.1", P, [{customize_hostname_check, [{match_fun, fun(_, _) -> true end}]} | Base], 2000),
     ok.
 
+%% Windows retries a refused loopback connect for about 2 s before it answers,
+%% so the wait leaves room for that; elsewhere the refusal is at once.
 neutral_values() ->
     P = closed_port(),
     {error, econnrefused} =
-        ssl:connect("127.0.0.1", P, [{verify, verify_none}, {crl_check, false}, {customize_hostname_check, []}], 2000),
+        ssl:connect("127.0.0.1", P, [{verify, verify_none}, {crl_check, false}, {customize_hostname_check, []}], 10000),
     ok.
 
 %% Active counts that only fail when applied in order are refused before the

@@ -2,7 +2,8 @@
 %% EXPECT: file_paths_ok
 %% Path operations behind Ranch's temp files, libraries' cache directories and
 %% mochiweb/elli static files. Each expectation is also asserted on BEAM: this
-%% module runs unchanged under erlc and erl.
+%% module runs unchanged under erlc and erl, on Unix and on Windows, where
+%% the answers that differ are OTP 29's on Windows.
 -module(file_paths).
 -export([test/0]).
 
@@ -29,7 +30,9 @@ dirs() ->
     {error, enotdir} = file:del_dir("fp_d/f"),
     {error, enoent} = file:del_dir("fp_none"),
     {error, enoent} = file:delete("fp_none"),
-    {error, enotdir} = file:delete("fp_d/f/x"),
+    %% Windows reports a missing path, not a file in the way.
+    UnderFile = case windows() of true -> enoent; false -> enotdir end,
+    {error, UnderFile} = file:delete("fp_d/f/x"),
     ok = file:delete("fp_d/f"),
     {error, enoent} = file:delete("fp_d/f"),
     ok = file:del_dir("fp_d"),
@@ -80,10 +83,13 @@ info() ->
     ok = file:make_dir("fp_idir"),
     {ok, #file_info{type = directory}} = file:read_file_info("fp_idir"),
     ok = file:del_dir("fp_idir"),
-    %% write_file_info and change_mode
+    %% write_file_info and change_mode. Windows keeps only whether the owner may
+    %% write, as the read-only attribute, and OTP reports that for all three
+    %% of owner, group and others.
     ok = file:change_mode("fp_info", 8#640),
     {ok, #file_info{mode = M2}} = file:read_file_info("fp_info"),
-    8#640 = M2 band 8#777,
+    ReadWrite = case windows() of true -> 8#666; false -> 8#640 end,
+    ReadWrite = M2 band 8#777,
     ok = file:write_file_info("fp_info", #file_info{mtime = 1000000000}, [{time, posix}]),
     {ok, #file_info{mtime = 1000000000}} = file:read_file_info("fp_info", [{time, posix}]),
     ok = file:write_file_info("fp_info", #file_info{atime = {{2001, 9, 9}, {1, 46, 40}},
@@ -95,26 +101,40 @@ info() ->
     ok = file:change_mode("fp_info", 0),
     ok = file:write_file_info("fp_info", #file_info{mtime = 1000000001}, [{time, posix}]),
     {ok, #file_info{mtime = 1000000001, mode = M3}} = file:read_file_info("fp_info", [{time, posix}]),
-    0 = M3 band 8#777,
+    ReadOnly = case windows() of true -> 8#444; false -> 0 end,
+    ReadOnly = M3 band 8#777,
     ok = file:change_mode("fp_info", 8#644),
     {error, enoent} = file:write_file_info("fp_none", #file_info{mode = 8#644}),
     {error, enoent} = file:change_mode("fp_none", 8#644),
     ok = file:delete("fp_info").
 
+%% Windows lets only administrators and Developer Mode make symbolic links and
+%% answers eperm to other accounts, which leaves nothing to check.
 links() ->
     ok = file:write_file("fp_target", <<"t">>),
-    ok = file:make_symlink("fp_target", "fp_link"),
+    case file:make_symlink("fp_target", "fp_link") of
+        ok -> link_checks();
+        {error, eperm} -> true = windows()
+    end,
+    ok = file:delete("fp_target").
+
+link_checks() ->
     {error, eexist} = file:make_symlink("fp_target", "fp_link"),
     {ok, "fp_target"} = file:read_link("fp_link"),
     {error, einval} = file:read_link("fp_target"),
     {ok, #file_info{type = symlink}} = file:read_link_info("fp_link"),
     {ok, #file_info{type = regular}} = file:read_file_info("fp_link"),
-    ok = file:delete("fp_link"),
-    ok = file:delete("fp_target").
+    ok = file:delete("fp_link").
 
+%% On Windows OTP gives the folder with a lower-case drive letter and forward
+%% slashes, such as "c:/Users".
 cwd() ->
     {ok, Start} = file:get_cwd(),
-    true = is_list(Start) andalso hd(Start) =:= $/,
+    true = is_list(Start),
+    case windows() of
+        true -> [Drive, $:, $/ | _] = Start, true = Drive >= $a andalso Drive =< $z;
+        false -> $/ = hd(Start)
+    end,
     ok = file:make_dir("fp_cwd"),
     ok = file:set_cwd("fp_cwd"),
     {ok, Inside} = file:get_cwd(),
@@ -122,6 +142,8 @@ cwd() ->
     ok = file:set_cwd(Start),
     {error, enoent} = file:set_cwd("fp_missing_dir"),
     ok = file:del_dir("fp_cwd").
+
+windows() -> element(1, os:type()) =:= win32.
 
 messages() ->
     "no such file or directory" = file:format_error(enoent),

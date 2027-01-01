@@ -82,7 +82,9 @@ accept_timeout() ->
     Client ! stop,
     %% Nothing listens any more. macOS sometimes answers a connect that races
     %% the listener's teardown with a reset instead of a refusal; both reject it.
-    {error, Why} = gen_tcp:connect({127, 0, 0, 1}, Port, [], 1000),
+    %% Windows retries a refused loopback connect for about 2 s before it
+    %% answers, so the wait leaves room for that.
+    {error, Why} = gen_tcp:connect({127, 0, 0, 1}, Port, [], 10000),
     true = lists:member(Why, [econnrefused, econnreset]),
     ok.
 

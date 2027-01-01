@@ -51,14 +51,24 @@ test() ->
     %% a regular file in the path stops ensure_dir; a missing one is created
     ok = file:write_file("fo_plain", <<"x">>),
     {error, eexist} = filelib:ensure_dir("fo_plain/file"),
-    {error, enotdir} = filelib:ensure_dir("fo_plain/sub/file"),
+    %% Windows reports a missing path, not a file in the way, as OTP does there.
+    UnderFile = case os:type() of {win32, _} -> enoent; {unix, _} -> enotdir end,
+    {error, UnderFile} = filelib:ensure_dir("fo_plain/sub/file"),
     ok = filelib:ensure_dir("fo_a/new/deeper/file"),
     true = filelib:is_dir("fo_a/new/deeper"),
     %% fold_files visits regular files only: a directory named like a match
     %% and a link to nothing are left out
     ok = file:make_dir("fo_a/dir.erl"),
-    ok = file:make_symlink("fo_nowhere", "fo_a/dangling.erl"),
+    ok = dangling_link("fo_nowhere", "fo_a/dangling.erl"),
     ["fo_a/b/one.erl", "fo_a/two.erl"] = lists:sort(
         filelib:fold_files("fo_a", "\\.erl$", true, fun(F, A) -> [F | A] end, [])),
     io:format("filelib_ops_ok~n"),
     ok.
+
+%% Windows lets only administrators and Developer Mode make symbolic links and
+%% answers eperm to other accounts; the fold then has no link to leave out.
+dangling_link(Target, Link) ->
+    case file:make_symlink(Target, Link) of
+        ok -> ok;
+        {error, eperm} -> {win32, _} = os:type(), ok
+    end.

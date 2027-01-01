@@ -1,14 +1,31 @@
 %% EXPECT: ok
 %% filename split, join, dirname, basename, rootname, pathtype and absname match OTP 29.
-%% Expected values were recorded from Erlang/OTP 29 running the same expressions.
+%% Expected values were recorded from Erlang/OTP 29 running the same expressions on
+%% Unix. OTP 29 on Windows gives the same answers outside unix_path_cases/0, and
+%% case 57 checks each system's own form of the current folder.
 -module(stdlib_filename_more).
 -export([test/0]).
 
 test() ->
-    Bad = [{N, run(F), Expected} || {N, F, Expected} <- cases(), run(F) =/= Expected],
+    Skip = case os:type() of {win32, _} -> unix_path_cases(); {unix, _} -> [] end,
+    Bad = [{N, run(F), Expected} || {N, F, Expected} <- cases(), not lists:member(N, Skip),
+                                    run(F) =/= Expected],
     case Bad of
         [] -> io:format("ok~n");
         _ -> io:format("mismatches: ~p~n", [Bad]), erlang:error(mismatch)
+    end.
+
+%% On Windows OTP calls a path without a drive letter volumerelative, and
+%% absname/1 gives it the drive of the current folder. Nera's filename follows
+%% Unix path rules only, so these cases run on Unix only.
+unix_path_cases() -> [49, 52, 53, 54, 55].
+
+%% OTP's Windows form of the current folder is a lower-case drive letter, a colon
+%% and a forward slash, as in "c:/Users".
+absolute_cwd(Cwd) ->
+    case os:type() of
+        {win32, _} -> case Cwd of [D, $:, $/ | _] -> D >= $a andalso D =< $z; _ -> false end;
+        {unix, _} -> hd(Cwd) =:= $/
     end.
 
 run(F) ->
@@ -76,5 +93,5 @@ cases() ->
      {54, fun() -> filename:absname("/a//b/") end, {ok,"/a/b"}},
      {55, fun() -> filename:absname(<<"/a/b">>) end, {ok,<<"/a/b">>}},
      {56, fun() -> begin {ok, Cwd} = file:get_cwd(), filename:absname("x/y") =:= filename:join(Cwd, "x/y") end end, {ok,true}},
-     {57, fun() -> begin {ok, Cwd} = file:get_cwd(), is_list(Cwd) andalso hd(Cwd) =:= $/ end end, {ok,true}}
+     {57, fun() -> begin {ok, Cwd} = file:get_cwd(), is_list(Cwd) andalso absolute_cwd(Cwd) end end, {ok,true}}
     ].
