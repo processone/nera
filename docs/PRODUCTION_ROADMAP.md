@@ -21,19 +21,19 @@ serving until all four gates pass for the chosen service.
 
 Standard OTP coverage is a separate track. It is not a pilot gate, and the
 pilot estimate above excludes it. Parts 1 to 7 of the track are merged. The
-measured gap on Nera main `dc186ac2` is 404 of 1,368
-probed OTP functions called by the 41 widely used Erlang libraries in the
-[coverage report](../COMPATIBILITY.md#otp-coverage--2026-12-27), down from 1,013
-of 1,433 on 2026-12-25. Eight libraries resolve fully, as they did on NERA-730,
-and one, ejabberd, stops before the call check on a parse transform. The
-[comparison](../COMPATIBILITY.md#comparison) has the three measurements side by
-side.
+measured gap on Nera main `a013a2d7` (NERA-910 landed) is 382 of 1,432
+probed OTP functions called by the 41 widely used Erlang libraries. That is down
+from 404 of 1,368 on 2026-12-27 and 1,013 of 1,433 on 2026-12-25. 13 of the 41
+libraries resolve fully, up from 8 on 2026-12-27, and no library stops before
+the call check: ejabberd now reaches it, with 172 missing calls in tiers B, T, X
+and Y. The per-library tables in the [coverage report](../COMPATIBILITY.md#otp-coverage--2026-12-27)
+still hold the 2026-12-27 run; this page does not refresh them.
 
 The next work is the plan from NERA-730, in these parts:
 
 | Plan part | Work | Measured gap it closes |
 | --- | --- | --- |
-| 1. Defines and includes | `-D` defines, own-app include order, triple-quoted strings | ejabberd's `ALL_DEFS` and triple-quoted strings; emqtt's optional QUIC header; approved, not yet merged |
+| 1. Defines and includes | `-D` defines, own-app include order, triple-quoted strings | ejabberd's `ALL_DEFS` and triple-quoted strings; emqtt's optional QUIC header; merged (NERA-734) |
 | 2. Coverage script and docs | App links from each app's files, umbrella apps checked one at a time, corpus fields for defines, ASN.1 and excluded modules, tier E split | Cowboy, Ranch, gun and Cowlib include stops; xmpp's generated header; fast_xml's build generator |
 | 3. Cowboy startup | Application specs and nested ETS patterns | Cowboy's runtime start |
 | 4. TCP port and active N | Port option and active N in the shared socket code; careful review | Cowboy's listener and socket option gaps |
@@ -43,11 +43,13 @@ The next work is the plan from NERA-730, in these parts:
 | 8. TLS client | 24 ssl functions after parts 4, 6 and 7; careful review | 30 tier E3 functions in 11 libraries, client side |
 | 9. TLS server | 6 ssl functions after parts 5 and 8 | The rest of tier E3 |
 
-Two backlog parts are filed and not started: the 33 tier B and C leftovers in 14
-libraries (careful review), and rebuilding ejabberd's SQL parse transform and
-fast_xml's generator parse transform in Rust. Parts 1 to 9 are estimated at
-12.5 to 21.5 engineer-weeks; the backlog adds 4 to 7. Tier T, and tiers X and Y
-beyond these parts, stay unplanned. Each part reruns the measurement and quotes
+The ejabberd SQL parse transform and fast_xml's generator parse transform were
+rebuilt in Rust (NERA-744), so they are no longer backlog. One backlog part is
+filed and not started: the 33 tier B and C leftovers in 14 libraries (careful
+review, NERA-743). Parts 1 to 9 are estimated at 12.5 to 21.5 engineer-weeks.
+The backlog estimate of 4 to 7 engineer-weeks was set before the transform
+rebuild landed and has not been re-estimated. Tier T, and tiers X and Y beyond
+these parts, stay unplanned. Each part reruns the measurement and quotes
 the delta.
 
 ## Where things stand
