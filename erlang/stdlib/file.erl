@@ -35,7 +35,7 @@ open(Name, Modes) when is_list(Modes) ->
         {error, _} -> {error, badarg};
         {_, {error, _} = Error} -> Error;
         {Path, {Flags, Binary}} ->
-            case nera_file:open(Path, Flags) of
+            case guard(fun() -> nera_file:open(Path, Flags) end) of
                 {ok, Handle} ->
                     {ok, {file_descriptor, nera_file, #{handle => Handle, binary => Binary}}};
                 {error, _} = Error -> Error

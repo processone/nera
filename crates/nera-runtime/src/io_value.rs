@@ -152,6 +152,7 @@ fn errno_name(errno: i32) -> Option<&'static str> {
         libc::EDESTADDRREQ => "edestaddrreq",
         libc::EMSGSIZE => "emsgsize",
         libc::EAFNOSUPPORT => "eafnosupport",
+        libc::EILSEQ => "eilseq",
         _ => return None,
     })
 }

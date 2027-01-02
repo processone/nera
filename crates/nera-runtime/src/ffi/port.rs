@@ -1,6 +1,5 @@
 //! Erlang port BIFs and argument validation.
 
-use super::file_io::term_to_filename;
 use super::helpers::{iodata_to_bytes, raise_badarg, raise_error, with_ctx_heap};
 use crate::atom_table::{global_atom_table, ATOM_FALSE, ATOM_TRUE};
 use crate::io_value::IoValue;
@@ -37,6 +36,19 @@ fn atom_name(term: ErlTerm) -> Option<String> {
         .and_then(|id| global_atom_table().resolve(id))
 }
 
+/// A command, argument, folder or environment text: UTF-8 in a binary, or a
+/// flat list of code points.
+unsafe fn text(term: ErlTerm) -> Option<String> {
+    if term.is_binary() {
+        let bytes = term.binary_bytes_any()?;
+        std::str::from_utf8(bytes).ok().map(str::to_owned)
+    } else if term.is_cons() || term.is_nil() {
+        crate::bif::term_to_string(term).ok()
+    } else {
+        None
+    }
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn nera_rt_open_port(
     ctx: *mut ProcessContext,
@@ -52,7 +64,7 @@ pub unsafe extern "C" fn nera_rt_open_port(
     let Some(kind) = atom_name(name[0]) else {
         return raise_badarg(ctx);
     };
-    let Some(program) = term_to_filename(name[1]) else {
+    let Some(program) = text(name[1]) else {
         return raise_badarg(ctx);
     };
     let Some(options) = list(ErlTerm(options)) else {
@@ -86,14 +98,14 @@ pub unsafe extern "C" fn nera_rt_open_port(
                         return raise_badarg(ctx);
                     };
                     for item in items {
-                        let Some(arg) = term_to_filename(item) else {
+                        let Some(arg) = text(item) else {
                             return raise_badarg(ctx);
                         };
                         args.push(arg);
                     }
                 }
                 Some("cd") => {
-                    let Some(path) = term_to_filename(pair[1]) else {
+                    let Some(path) = text(pair[1]) else {
                         return raise_badarg(ctx);
                     };
                     cwd = Some(path);
@@ -109,7 +121,7 @@ pub unsafe extern "C" fn nera_rt_open_port(
                         if entry.len() != 2 {
                             return raise_badarg(ctx);
                         }
-                        let Some(key) = term_to_filename(entry[0]) else {
+                        let Some(key) = text(entry[0]) else {
                             return raise_badarg(ctx);
                         };
                         if key.is_empty() || key.contains(['=', '\0']) {
@@ -118,7 +130,7 @@ pub unsafe extern "C" fn nera_rt_open_port(
                         let value = if atom_name(entry[1]).as_deref() == Some("false") {
                             None
                         } else {
-                            let Some(value) = term_to_filename(entry[1]) else {
+                            let Some(value) = text(entry[1]) else {
                                 return raise_badarg(ctx);
                             };
                             if value.contains('\0') {

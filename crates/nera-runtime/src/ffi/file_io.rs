@@ -3,30 +3,67 @@
 #![allow(unused_unsafe)]
 
 use super::helpers::*;
-use crate::atom_table::{ATOM_BADARG, ATOM_ERROR};
+use crate::atom_table::{global_atom_table, ATOM_BADARG, ATOM_ERROR};
 use crate::process::ProcessContext;
 use crate::term::*;
+use std::path::PathBuf;
 
 // ---------------------------------------------------------------------------
 // File I/O helpers
 // ---------------------------------------------------------------------------
 
-/// Extract a filename from an ErlTerm that is either a binary or a list of
-/// character codes. Returns `None` if the term is neither.
+/// The path a filename term names, or `None` where OTP answers `badarg`.
+///
+/// As OTP's `file:file_name/1` and `prim_file:internal_name2native/1`: a
+/// binary holds the name itself; otherwise the name is an atom, or a list of
+/// code points, atoms and such lists, and may end in an atom tail.
 /// # Safety
 /// All input terms and reachable objects must remain live and unmoved by GC
 /// for this call. Binary backing bytes must not be concurrently mutated.
-pub(super) unsafe fn term_to_filename(term: ErlTerm) -> Option<String> {
-    if term.is_binary() {
-        // Binary → extract raw bytes → UTF-8 string
-        let bytes = unsafe { term.binary_bytes_any()? };
-        std::str::from_utf8(bytes).ok().map(|s| s.to_owned())
-    } else if term.is_cons() || term.is_nil() {
-        // List of character codes → String
-        crate::bif::term_to_string(term).ok()
+pub(super) unsafe fn filename_arg(term: u64) -> Option<PathBuf> {
+    let term = ErlTerm(term);
+    let path = if term.is_binary() {
+        binary_path(term.binary_bytes_any()?)?
     } else {
-        None
+        PathBuf::from(filename_chars(term)?)
+    };
+    (!path.as_os_str().as_encoded_bytes().contains(&0)).then_some(path)
+}
+
+/// A Unix name is bytes, in no particular encoding.
+#[cfg(unix)]
+fn binary_path(name: &[u8]) -> Option<PathBuf> {
+    use std::os::unix::ffi::OsStrExt;
+    Some(std::ffi::OsStr::from_bytes(name).into())
+}
+
+/// A Windows name is UTF-16, so its binary form has to be text.
+#[cfg(not(unix))]
+fn binary_path(name: &[u8]) -> Option<PathBuf> {
+    std::str::from_utf8(name).ok().map(PathBuf::from)
+}
+
+unsafe fn filename_chars(term: ErlTerm) -> Option<String> {
+    let mut name = String::new();
+    let mut pending = vec![term];
+    while let Some(mut cursor) = pending.pop() {
+        while let Some(cell) = cursor.as_cons_ptr() {
+            let head = (*cell).head;
+            cursor = (*cell).tail;
+            if let Some(point) = head.as_small_int() {
+                name.push(u32::try_from(point).ok().and_then(char::from_u32)?);
+            } else {
+                pending.push(cursor);
+                cursor = head;
+            }
+        }
+        if let Some(atom) = cursor.as_atom_id() {
+            name.push_str(global_atom_table().resolve_name(atom)?);
+        } else if !cursor.is_nil() {
+            return None;
+        }
     }
+    Some(name)
 }
 
 /// A path the runtime hands back to Erlang, in the form OTP gives on the host.
@@ -62,10 +99,6 @@ fn otp_windows_path(text: &str) -> String {
 // file module — File I/O BIFs
 // ---------------------------------------------------------------------------
 
-unsafe fn native_filename(term: u64) -> Option<String> {
-    term_to_filename(ErlTerm(term)).filter(|path| !path.contains('\0'))
-}
-
 unsafe fn badarg(ctx: *mut ProcessContext) -> u64 {
     let terms = [ErlTerm::atom(ATOM_ERROR), ErlTerm::atom(ATOM_BADARG)];
     with_ctx_heap(ctx, |heap| heap.alloc_tuple(&terms).0)
@@ -81,7 +114,7 @@ pub unsafe extern "C" fn nera_rt_file_read_file(
     filename_term: u64,
 ) -> u64 {
     use crate::process::IoResult;
-    let Some(filename) = native_filename(filename_term) else {
+    let Some(filename) = filename_arg(filename_term) else {
         return badarg(ctx);
     };
 
@@ -105,7 +138,7 @@ pub unsafe extern "C" fn nera_rt_file_write_file(
     data_term: u64,
 ) -> u64 {
     use crate::process::IoResult;
-    let Some(filename) = native_filename(filename_term) else {
+    let Some(filename) = filename_arg(filename_term) else {
         return badarg(ctx);
     };
 
@@ -128,7 +161,7 @@ pub unsafe extern "C" fn nera_rt_file_write_file(
 #[no_mangle]
 pub unsafe extern "C" fn nera_rt_file_list_dir(ctx: *mut ProcessContext, dir_term: u64) -> u64 {
     use crate::process::IoResult;
-    let Some(dir) = native_filename(dir_term) else {
+    let Some(dir) = filename_arg(dir_term) else {
         return badarg(ctx);
     };
 

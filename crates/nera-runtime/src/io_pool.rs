@@ -380,11 +380,10 @@ pub(crate) fn io_result_to_term(heap: &mut crate::heap::ProcessHeap, result: IoR
 }
 
 fn io_error_to_atom(error: &std::io::Error) -> u32 {
-    // The pool exposes enotdir where the direct errno mapping uses einval.
-    if error.kind() == std::io::ErrorKind::NotADirectory {
-        crate::atom_table::global_atom_table().intern("enotdir")
-    } else {
-        crate::ffi::helpers::io_error_to_atom_id(error)
+    match crate::io_value::posix_name(error) {
+        // The direct errno mapping folds these file errors into einval.
+        name @ ("enotdir" | "eilseq") => crate::atom_table::global_atom_table().intern(name),
+        _ => crate::ffi::helpers::io_error_to_atom_id(error),
     }
 }
 

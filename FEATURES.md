@@ -506,11 +506,16 @@ of its process cancels it.
 
 ### file module
 
+A filename is a binary, an atom, or a list of code points that may nest lists
+and atoms, as in OTP 29. On Unix a binary is the name's bytes and need not be
+UTF-8; on Windows it must be UTF-8. Anything else, and a name holding a NUL, is
+`{error, badarg}`.
+
 | Function       | Status | Notes                           |
 |----------------|--------|---------------------------------|
 | read_file/1    | ✅      | Returns `{ok, Binary}` or error |
 | write_file/2   | ✅      | Writes binary data to file      |
-| list_dir/1     | ✅      | Returns `{ok, Filenames}` or error, in no set order; leaves out names that are not UTF-8. Like the two above, a filename that is neither a binary nor a flat list raises `badarg`. |
+| list_dir/1     | ✅      | Returns `{ok, Filenames}` or error, in no set order; leaves out names that are not UTF-8. |
 | open/2, close/1, read/2, read_line/1, write/2, position/2, pread/2,3, pwrite/2,3, truncate/1, sync/1, datasync/1 | ✅ | Every open file is a raw file: `raw` is accepted and implied, and reads return a list unless `binary` is given. A file closes when its owner exits or a cancelled open completes. Another process using the handle gets `einval`; OTP rejects a non-owner too, with a different error. `read_line` drops a CR before the LF. `pwrite` never moves the file position; in append mode it writes at the offset on macOS and at the end on Linux, as `pwrite(2)` and BEAM do there; on Windows it answers `{error, enotsup}`, because the file has append access only. `sync` and `compressed` are rejected with `enotsup`; `delayed_write` and `read_ahead` are accepted and ignored |
 | delete/1, rename/2, copy/2,3, make_dir/1, del_dir/1, make_symlink/2, read_link/1, get_cwd/0, set_cwd/1 | ✅ | Errors match BEAM's atoms, such as `eexist` for a non-empty directory. `copy` takes a name, `{Name, Modes}` or an open file for either end. On Windows `get_cwd` answers OTP's form of a path, a lower-case drive letter and forward slashes (`c:/Users`), as does `os:find_executable/1`; opening a directory is `eisdir` and `make_symlink` without the right to make links is `eperm`, as in OTP |
 | read_file_info/1,2, read_link_info/1,2, write_file_info/2,3, change_mode/2, change_owner/2,3, change_group/2 | ✅ | `#file_info{}` with POSIX times; `local` time uses the platform's offset, which is 0 on Windows |

@@ -12,7 +12,7 @@ use std::fs::{File, Metadata, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 
-use super::file_io::term_to_filename;
+use super::file_io::filename_arg;
 use super::helpers::*;
 use crate::file_handle;
 use crate::io_value::IoValue;
@@ -58,8 +58,8 @@ fn is_a_directory() -> io::Error {
 /// Windows refuses to open a directory as a file with access denied; OTP's
 /// Windows driver answers every failed open of a directory with eisdir.
 #[cfg(windows)]
-fn open_error(path: &str, error: io::Error) -> io::Error {
-    if Path::new(path).is_dir() {
+fn open_error(path: &Path, error: io::Error) -> io::Error {
+    if path.is_dir() {
         is_a_directory()
     } else {
         error
@@ -67,7 +67,7 @@ fn open_error(path: &str, error: io::Error) -> io::Error {
 }
 
 #[cfg(not(windows))]
-fn open_error(_path: &str, error: io::Error) -> io::Error {
+fn open_error(_path: &Path, error: io::Error) -> io::Error {
     error
 }
 
@@ -158,7 +158,7 @@ fn read_up_to(file: &mut File, count: usize) -> io::Result<Vec<u8>> {
 /// `nera_file:open(Path, Flags)` -> `{ok, Handle} | {error, Posix}`
 #[no_mangle]
 pub unsafe extern "C" fn nera_rt_file_open(ctx: *mut ProcessContext, path: u64, flags: u64) -> u64 {
-    let (Some(path), Some(flags)) = (term_to_filename(ErlTerm(path)), int_arg(flags)) else {
+    let (Some(path), Some(flags)) = (filename_arg(path), int_arg(flags)) else {
         return raise_badarg(ctx);
     };
     let owner = (*ctx).pid;
@@ -552,7 +552,7 @@ pub unsafe extern "C" fn nera_rt_file_stat(
     path: u64,
     follow: u64,
 ) -> u64 {
-    let Some(path) = term_to_filename(ErlTerm(path)) else {
+    let Some(path) = filename_arg(path) else {
         return raise_badarg(ctx);
     };
     let follow = ErlTerm(follow) == ErlTerm::atom(crate::atom_table::ATOM_TRUE);
@@ -562,7 +562,7 @@ pub unsafe extern "C" fn nera_rt_file_stat(
         } else {
             std::fs::symlink_metadata(&path)?
         };
-        Ok(IoValue::ok(info_value(Path::new(&path), &meta)))
+        Ok(IoValue::ok(info_value(&path, &meta)))
     })
 }
 
@@ -576,7 +576,7 @@ pub unsafe extern "C" fn nera_rt_file_set_info(
     atime: u64,
     mtime: u64,
 ) -> u64 {
-    let Some(path) = term_to_filename(ErlTerm(path)) else {
+    let Some(path) = filename_arg(path) else {
         return raise_badarg(ctx);
     };
     let optional = |term: u64| match ErlTerm(term).as_small_int() {
@@ -602,9 +602,9 @@ pub unsafe extern "C" fn nera_rt_file_set_info(
 /// Sets access and modification times (POSIX seconds) without needing read
 /// access to the file's data, so a mode-0 file can still be touched.
 #[cfg(unix)]
-fn set_times(path: &str, atime: Option<i64>, mtime: Option<i64>) -> io::Result<()> {
+fn set_times(path: &Path, atime: Option<i64>, mtime: Option<i64>) -> io::Result<()> {
     use std::os::unix::ffi::OsStrExt;
-    let c_path = std::ffi::CString::new(Path::new(path).as_os_str().as_bytes())
+    let c_path = std::ffi::CString::new(path.as_os_str().as_bytes())
         .map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
     let spec = |secs: Option<i64>| match secs {
         Some(secs) => libc::timespec {
@@ -628,7 +628,7 @@ fn set_times(path: &str, atime: Option<i64>, mtime: Option<i64>) -> io::Result<(
 
 /// FILE_WRITE_ATTRIBUTES alone, with backup semantics so a directory opens too.
 #[cfg(windows)]
-fn set_times(path: &str, atime: Option<i64>, mtime: Option<i64>) -> io::Result<()> {
+fn set_times(path: &Path, atime: Option<i64>, mtime: Option<i64>) -> io::Result<()> {
     use std::os::windows::fs::OpenOptionsExt;
     const FILE_WRITE_ATTRIBUTES: u32 = 0x100;
     const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
@@ -652,7 +652,7 @@ fn global_atom_table_intern(name: &str) -> u32 {
 }
 
 #[cfg(unix)]
-fn set_mode(path: &str, mode: i64) -> io::Result<()> {
+fn set_mode(path: &Path, mode: i64) -> io::Result<()> {
     use std::os::unix::fs::PermissionsExt;
     std::fs::set_permissions(
         path,
@@ -661,7 +661,7 @@ fn set_mode(path: &str, mode: i64) -> io::Result<()> {
 }
 
 #[cfg(not(unix))]
-fn set_mode(path: &str, mode: i64) -> io::Result<()> {
+fn set_mode(path: &Path, mode: i64) -> io::Result<()> {
     let mut permissions = std::fs::metadata(path)?.permissions();
     permissions.set_readonly(mode & 0o200 == 0);
     std::fs::set_permissions(path, permissions)
@@ -675,7 +675,7 @@ pub unsafe extern "C" fn nera_rt_file_set_owner(
     uid: u64,
     gid: u64,
 ) -> u64 {
-    let Some(path) = term_to_filename(ErlTerm(path)) else {
+    let Some(path) = filename_arg(path) else {
         return raise_badarg(ctx);
     };
     // `undefined` leaves an id alone; any other value must be a usable id, and
@@ -699,9 +699,9 @@ pub unsafe extern "C" fn nera_rt_file_set_owner(
 }
 
 #[cfg(unix)]
-fn set_owner(path: &str, uid: Option<u32>, gid: Option<u32>) -> io::Result<()> {
+fn set_owner(path: &Path, uid: Option<u32>, gid: Option<u32>) -> io::Result<()> {
     use std::os::unix::ffi::OsStrExt;
-    let c_path = std::ffi::CString::new(Path::new(path).as_os_str().as_bytes())
+    let c_path = std::ffi::CString::new(path.as_os_str().as_bytes())
         .map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
     // A u32::MAX id tells chown to leave that id unchanged.
     // SAFETY: c_path is a valid NUL-terminated string for the call.
@@ -720,21 +720,23 @@ fn set_owner(path: &str, uid: Option<u32>, gid: Option<u32>) -> io::Result<()> {
 }
 
 #[cfg(not(unix))]
-fn set_owner(_path: &str, _uid: Option<u32>, _gid: Option<u32>) -> io::Result<()> {
+fn set_owner(_path: &Path, _uid: Option<u32>, _gid: Option<u32>) -> io::Result<()> {
     Err(io::Error::from(io::ErrorKind::Unsupported))
 }
 
 /// `nera_file:read_link(Path)` -> `{ok, Target} | {error, Posix}`
 #[no_mangle]
 pub unsafe extern "C" fn nera_rt_file_read_link(ctx: *mut ProcessContext, path: u64) -> u64 {
-    let Some(path) = term_to_filename(ErlTerm(path)) else {
+    let Some(path) = filename_arg(path) else {
         return raise_badarg(ctx);
     };
     run(ctx, move || {
-        let target = std::fs::read_link(&path)?;
-        Ok(IoValue::ok(IoValue::Text(
-            target.to_string_lossy().into_owned(),
-        )))
+        // As OTP, einval for a target that is not text.
+        let target = std::fs::read_link(&path)?
+            .into_os_string()
+            .into_string()
+            .map_err(|_| io::Error::from(io::ErrorKind::InvalidData))?;
+        Ok(IoValue::ok(IoValue::Text(target)))
     })
 }
 
@@ -745,10 +747,7 @@ pub unsafe extern "C" fn nera_rt_file_make_symlink(
     target: u64,
     link: u64,
 ) -> u64 {
-    let (Some(target), Some(link)) = (
-        term_to_filename(ErlTerm(target)),
-        term_to_filename(ErlTerm(link)),
-    ) else {
+    let (Some(target), Some(link)) = (filename_arg(target), filename_arg(link)) else {
         return raise_badarg(ctx);
     };
     run(ctx, move || {
@@ -758,22 +757,22 @@ pub unsafe extern "C" fn nera_rt_file_make_symlink(
 }
 
 #[cfg(unix)]
-fn make_symlink(target: &str, link: &str) -> io::Result<()> {
+fn make_symlink(target: &Path, link: &Path) -> io::Result<()> {
     std::os::unix::fs::symlink(target, link)
 }
 
 #[cfg(windows)]
-fn make_symlink(target: &str, link: &str) -> io::Result<()> {
-    if Path::new(target).is_dir() {
+fn make_symlink(target: &Path, link: &Path) -> io::Result<()> {
+    if target.is_dir() {
         std::os::windows::fs::symlink_dir(target, link)
     } else {
         std::os::windows::fs::symlink_file(target, link)
     }
 }
 
-/// One-path operations that share a shape: delete, make_dir, del_dir, set_cwd.
-unsafe fn path_op(ctx: *mut ProcessContext, path: u64, op: fn(&str) -> io::Result<()>) -> u64 {
-    let Some(path) = term_to_filename(ErlTerm(path)) else {
+/// One-path operations that share a shape: delete, make_dir, del_dir.
+unsafe fn path_op(ctx: *mut ProcessContext, path: u64, op: fn(&Path) -> io::Result<()>) -> u64 {
+    let Some(path) = filename_arg(path) else {
         return raise_badarg(ctx);
     };
     run(ctx, move || {
@@ -799,16 +798,23 @@ pub unsafe extern "C" fn nera_rt_file_del_dir(ctx: *mut ProcessContext, path: u6
 
 #[no_mangle]
 pub unsafe extern "C" fn nera_rt_file_set_cwd(ctx: *mut ProcessContext, path: u64) -> u64 {
-    path_op(ctx, path, |p| std::env::set_current_dir(p))
+    let Some(path) = filename_arg(path) else {
+        return raise_badarg(ctx);
+    };
+    run(ctx, move || {
+        // OTP refuses a folder get_cwd/0 could not give back as characters.
+        if path.to_str().is_none() {
+            return Ok(IoValue::error("no_translation"));
+        }
+        std::env::set_current_dir(&path)?;
+        Ok(IoValue::ok_atom())
+    })
 }
 
 /// `nera_file:rename(From, To)`
 #[no_mangle]
 pub unsafe extern "C" fn nera_rt_file_rename(ctx: *mut ProcessContext, from: u64, to: u64) -> u64 {
-    let (Some(from), Some(to)) = (
-        term_to_filename(ErlTerm(from)),
-        term_to_filename(ErlTerm(to)),
-    ) else {
+    let (Some(from), Some(to)) = (filename_arg(from), filename_arg(to)) else {
         return raise_badarg(ctx);
     };
     run(ctx, move || {

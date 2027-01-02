@@ -13,6 +13,13 @@ remain at version 0.1.2. The earlier `v0.1.2-experimental` prerelease is separat
 - `file:read_file/1`, `file:write_file/2` and `file:list_dir/1` return
   `{error, badarg}` for invalid filenames or non-iodata write data, as on
   OTP 29. This applies to direct calls, `apply/3` and external funs.
+- `file` calls accept every filename OTP 29 accepts: atoms, also in
+  `file:read_file/1`, `file:write_file/2` and `file:list_dir/1`, lists nesting
+  code points and atoms, and on Unix binaries that are not UTF-8. A name
+  holding a NUL is `{error, badarg}` in every call, `file:set_cwd/1` answers
+  `{error, no_translation}` for a name that is not UTF-8, and
+  `file:read_link/1` answers `{error, einval}` for such a target instead of
+  a name with replacement characters.
 - `nera check` and `nera build` now match OTP 29's errors for record field
   lists mixing `'_'` and `_`, and report `meaningless use of _ in update of
   record r` for `R#r{_ = Value}` instead of a syntax error.
