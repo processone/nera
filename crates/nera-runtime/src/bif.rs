@@ -1883,7 +1883,7 @@ unsafe fn etf_encode_next(term: ErlTerm, buf: &mut Vec<u8>, pending: &mut Vec<Er
 
     if let Some(port_id) = term.as_port_id() {
         buf.push(V4_PORT_EXT);
-        let node = b"nonode@nohost";
+        let node = LOCAL_NODE_NAME.as_bytes();
         buf.push(SMALL_ATOM_UTF8_EXT);
         buf.push(node.len() as u8);
         buf.extend_from_slice(node);
@@ -2331,7 +2331,7 @@ fn etf_decode_with_options(
 
         PORT_EXT | NEW_PORT_EXT | V4_PORT_EXT => {
             let (node, pos) = etf_decode_with_options(heap, data, pos, safe)?;
-            let local_node = global_atom_table().intern("nonode@nohost");
+            let local_node = global_atom_table().intern(LOCAL_NODE_NAME);
             if node.as_atom_id() != Some(local_node) {
                 return Err(());
             }

@@ -2999,7 +2999,7 @@ mod tests {
 
     #[test]
     fn reciprocal_monitor_calls_do_not_wait_for_peer_execution() {
-        use crate::atom_table::{global_atom_table, ATOM_PROCESS, ATOM_TRUE};
+        use crate::atom_table::{global_atom_table, ATOM_PROCESS, ATOM_TRUE, LOCAL_NODE_NAME};
         use crate::ffi::process::{nera_rt_demonitor, nera_rt_demonitor_2, nera_rt_monitor};
         use crate::process::ProcessContext;
 
@@ -3010,7 +3010,7 @@ mod tests {
         let name_a = atoms.intern("reciprocal_monitor_a");
         let name_b = atoms.intern("reciprocal_monitor_b");
         let info = ErlTerm::atom(atoms.intern("info"));
-        let node = ErlTerm::atom(atoms.intern("nonode@nohost"));
+        let node = ErlTerm::atom(atoms.intern(LOCAL_NODE_NAME));
         scheduler
             .registered_names
             .write()
