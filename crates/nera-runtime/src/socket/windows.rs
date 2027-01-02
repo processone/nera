@@ -916,6 +916,88 @@ mod tests {
         );
     }
 
+    /// Resets the peer's connection, as a close with a zero linger does.
+    fn reset(peer: TcpStream) {
+        socket2::SockRef::from(&peer)
+            .set_linger(Some(Duration::ZERO))
+            .unwrap();
+        drop(peer);
+    }
+
+    #[test]
+    fn a_waiting_receive_ends_closed_when_the_peer_resets() {
+        const TEST: &str =
+            "socket::windows::tests::a_waiting_receive_ends_closed_when_the_peer_resets";
+        if super::super::isolate_socket_test(TEST) {
+            return;
+        }
+        // OTP 29 on Windows answers a receive whose peer resets with `closed`.
+        let (handle, peer) = pair();
+        let waiting = ProcessId::new(69_986);
+        assert!(
+            receive(handle, waiting, ReceiveKind::Available, None, false).is_none(),
+            "the receive did not park"
+        );
+        reset(peer);
+        until("the receive's answer", || answer(waiting).is_some());
+        assert!(super::super::remove(handle));
+        assert!(
+            matches!(answer(waiting), Some(IoResult::Closed)),
+            "{:?}",
+            answer(waiting)
+        );
+    }
+
+    #[test]
+    fn a_send_after_the_peer_resets_ends_closed() {
+        const TEST: &str = "socket::windows::tests::a_send_after_the_peer_resets_ends_closed";
+        if super::super::isolate_socket_test(TEST) {
+            return;
+        }
+        // Writes succeed until the reset reaches the socket; the first one
+        // that fails answers `closed`, as OTP 29 on Windows does.
+        let (handle, peer) = pair();
+        reset(peer);
+        let end = Instant::now() + Duration::from_secs(10);
+        let answered = loop {
+            let mut offset = 0;
+            let (entry, stream) = super::super::get_stream_entry(handle).unwrap();
+            match super::super::send_on(&entry, &stream, &[1; 1024], &mut offset, WritePath::Inline)
+            {
+                Some(IoResult::Ok) => {
+                    assert!(Instant::now() < end, "the reset never reached the socket")
+                }
+                other => break other,
+            }
+        };
+        assert!(super::super::remove(handle));
+        assert!(matches!(answered, Some(IoResult::Closed)), "{answered:?}");
+    }
+
+    #[test]
+    fn a_parked_send_ends_when_the_peer_resets() {
+        const TEST: &str = "socket::windows::tests::a_parked_send_ends_when_the_peer_resets";
+        if super::super::isolate_socket_test(TEST) {
+            return;
+        }
+        let (handle, peer) = pair();
+        fill(handle);
+        let parked = ProcessId::new(69_987);
+        let bulk = vec![7u8; 8 << 20];
+        assert!(
+            send(handle, parked, bulk, None).is_none(),
+            "the send did not park"
+        );
+        reset(peer);
+        until("the parked send's answer", || answer(parked).is_some());
+        assert!(super::super::remove(handle));
+        assert!(
+            matches!(answer(parked), Some(IoResult::Closed)),
+            "{:?}",
+            answer(parked)
+        );
+    }
+
     /// The threads this process runs now.
     fn threads() -> usize {
         use std::os::windows::io::{FromRawHandle, OwnedHandle};

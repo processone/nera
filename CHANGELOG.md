@@ -168,6 +168,10 @@ remain at version 0.1.2. The earlier `v0.1.2-experimental` prerelease is separat
   `WSAPoll` readiness thread, whose cost grows with the square of the number of
   sockets it watches. Passive receives, sends, connects and active sockets stay
   on the readiness thread.
+- On Windows, a `gen_tcp` receive waiting on a socket, or a send on it, whose
+  peer has reset the connection answers `{error, closed}`, as OTP 29 does,
+  instead of `{error, econnreset}`. A send that was parked when the reset
+  arrived still answers `closed`, where OTP answers `ok`.
 - On the Unix socket reactor, a `gen_tcp:send/2` started while an earlier send
   on the same socket is still waiting for its peer to read now waits behind it,
   so the peer gets each send whole and in the order they were called, as on

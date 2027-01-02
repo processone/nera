@@ -252,6 +252,7 @@ pub(crate) fn read_raw(
                     return Some(IoResult::OkBytes(std::mem::take(bytes)));
                 }
             }
+            Err(e) if reset_is_closed(&e) => return Some(IoResult::Closed),
             Err(e) if e.kind() == ErrorKind::WouldBlock => match path {
                 ReadPath::Resumed => return None,
                 ReadPath::Inline if !deadline_reached(deadline) => return None,
@@ -319,6 +320,19 @@ pub(crate) fn deadline_passed() -> io::Error {
     ErrorKind::TimedOut.into()
 }
 
+/// Whether a peer's reset makes a passive receive or a send answer `closed`.
+/// OTP 29 on Windows does, for an operation the reset ends and for one after
+/// it, and Winsock reports the later ones as aborted; on Unix both answer
+/// `econnreset`. The active read keeps its own mapping in
+/// `ActiveMessage::read_error`.
+pub(crate) fn reset_is_closed(error: &io::Error) -> bool {
+    cfg!(windows)
+        && matches!(
+            error.kind(),
+            ErrorKind::ConnectionReset | ErrorKind::ConnectionAborted
+        )
+}
+
 /// Return `None` when a nonblocking writer must keep the offset and resume.
 /// The thread that holds a parked send ends it as `Timeout` at its deadline;
 /// how much of it the peer will receive is unknown, as with OTP's
@@ -344,6 +358,7 @@ pub(crate) fn write_progress(
             Ok(0) => return Some(IoResult::Err(io::ErrorKind::WriteZero.into())),
             Ok(n) => *offset += n,
             Err(e) if e.kind() == ErrorKind::WouldBlock => return None,
+            Err(e) if reset_is_closed(&e) => return Some(IoResult::Closed),
             Err(e) => return Some(IoResult::Err(e)),
         }
     }
