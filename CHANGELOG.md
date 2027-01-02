@@ -73,6 +73,10 @@ remain at version 0.1.2. The earlier `v0.1.2-experimental` prerelease is separat
   `{integer, Position, -1}` leaf. Outside quotation, signed numbers still
   compile as constants. A sign written before a macro that expands to a
   number, as in `-?ONE`, still quotes as the folded leaf.
+- Arithmetic patterns such as `fun(1 + 2) -> three end` inside fast_xml's
+  `?AST` markers now quote the operator and its operands at their own
+  positions, as in OTP 29. Outside quotation, these patterns still match
+  the computed constant.
 - Inside the `?AST` markers of fast_xml's `fxml_gen_pt` parse transform, map
   patterns such as `#{name := N}` and string prefix patterns such as
   `"xmlns:" ++ Prefix` are now quoted as OTP 29 quotes them. Before, a marker

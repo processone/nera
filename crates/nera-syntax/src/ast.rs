@@ -1,4 +1,5 @@
 use std::collections::HashSet;
+use std::sync::Arc;
 
 use crate::span::Span;
 
@@ -142,6 +143,7 @@ pub enum Pattern {
     BigInteger(String, Span),
     /// A float literal pattern.
     Float(f64, Span),
+    Arithmetic(Arc<ArithmeticPattern>),
     /// An atom literal pattern.
     Atom(AtomId, Span),
     /// A string literal pattern.
@@ -175,9 +177,24 @@ pub enum Pattern {
     },
 }
 
+/// Patterns are matched as constants, but parse transforms see the written operators.
+#[derive(Debug, Clone)]
+pub struct ArithmeticPattern {
+    pub(crate) folded: Pattern,
+    pub(crate) expression: Expr,
+    pub(crate) first: Span,
+}
+
 impl Pattern {
-    pub(crate) fn small_integer(&self) -> Option<i64> {
+    pub fn folded(&self) -> &Self {
         match self {
+            Self::Arithmetic(arithmetic) => &arithmetic.folded,
+            other => other,
+        }
+    }
+
+    pub(crate) fn small_integer(&self) -> Option<i64> {
+        match self.folded() {
             Self::Integer(n, _) => Some(*n),
             Self::Char(literal, _) => Some(literal.integer_value()),
             _ => None,
@@ -236,6 +253,7 @@ impl Clone for Pattern {
             Self::Char(literal, span) => Self::Char(literal.clone(), *span),
             Self::BigInteger(value, span) => Self::BigInteger(value.clone(), *span),
             Self::Float(value, span) => Self::Float(*value, *span),
+            Self::Arithmetic(arithmetic) => Self::Arithmetic(arithmetic.clone()),
             Self::Atom(value, span) => Self::Atom(*value, *span),
             Self::String(value, span) => Self::String(value.clone(), *span),
             Self::Tuple(elements, span) => Self::Tuple(elements.clone(), *span),

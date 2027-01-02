@@ -473,6 +473,7 @@ impl LaterUses {
             | ast::Pattern::Char(..)
             | ast::Pattern::BigInteger(..)
             | ast::Pattern::Float(..)
+            | ast::Pattern::Arithmetic(..)
             | ast::Pattern::Atom(..)
             | ast::Pattern::String(..)
             | ast::Pattern::Nil(_) => {}

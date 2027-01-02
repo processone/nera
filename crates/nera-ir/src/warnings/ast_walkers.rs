@@ -23,6 +23,7 @@ pub(super) fn collect_pattern_bindings_with_spans(
         | ast::Pattern::Char(_, _)
         | ast::Pattern::BigInteger(_, _)
         | ast::Pattern::Float(_, _)
+        | ast::Pattern::Arithmetic(..)
         | ast::Pattern::Atom(_, _)
         | ast::Pattern::String(_, _)
         | ast::Pattern::Nil(_) => {}
@@ -81,6 +82,7 @@ pub(crate) fn collect_pattern_bindings(pat: &ast::Pattern, bound: &mut HashSet<A
         | ast::Pattern::Char(_, _)
         | ast::Pattern::BigInteger(_, _)
         | ast::Pattern::Float(_, _)
+        | ast::Pattern::Arithmetic(..)
         | ast::Pattern::Atom(_, _)
         | ast::Pattern::String(_, _)
         | ast::Pattern::Nil(_) => {}
@@ -596,6 +598,7 @@ pub(super) fn collect_pattern_var_ids(pat: &Pattern, ids: &mut Vec<AtomId>) {
         | Pattern::Char(_, _)
         | Pattern::BigInteger(_, _)
         | Pattern::Float(_, _)
+        | Pattern::Arithmetic(..)
         | Pattern::Atom(_, _)
         | Pattern::String(_, _)
         | Pattern::Nil(_) => {}
