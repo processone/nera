@@ -46,7 +46,7 @@ a dependency, or using the editor tools does not establish runtime compatibility
 | **Cowlib cookie/date upstream suites** (same pin) | **Not working yet** (full upstream scope) | 2026-10-12; macOS arm64; OTP 29.0.5; main `bff545c`, integration candidate `c40c17d` | Historical main `bff545c`: BEAM cookie 54/54, date 7/7, PropEr 1,000 trials; all 61 native cases blocked by missing Cowlib support. Integration candidate (since merged into main): native cookie 53/54 (one unchanged assertion fails on attribute ordering), date 7/7; original assertions via external adapter, not native EUnit. PropEr remains BEAM-only. Candidate corpus passes cookie 34/34, date 26/26, qs 29/29. [Main and integration evidence](tests/integration/cowlib/README.md#main-integration-and-cookiedate-upstream-suites--2026-10-12). |
 | **PropEr 1.5.0** (`5640d0715d4b346676267504d8e84398e2a29f75`) | **Tested — scoped pass** (native generation/shrinking probe) | 2026-10-15; main `4e14b65` plus `lists:sublist/2`; macOS arm64; build/reference OTP 29; pinned OTP 27.3 `rand` and `ordsets` | Real native generators/shrinkers: three seeds repeated twice, **600 composite trials**, **18 failing/shrinking quickchecks**, **36 counterexample/boundary replays** per engine. Complete generated/shrink traces match BEAM; integer/list/binary minima are 10, `[0,0,0]`, `<<0,0,0>>`. `lists:sublist/2` regression passes on both engines. Explicit BEAM build-time preparation and external dependencies were required; since 2026-12-08 the original sources build natively without preparation ([generated-function probe evidence](tests/integration/proper/native-transforms-evidence.json)), and this generation probe was not rerun that way. No full PropEr, native Cowlib property-suite or other-platform claim; OTP 28/29 `rand` still needs zipped generators. [Reproduction and limits](tests/integration/proper/README.md), [generation evidence](tests/integration/proper/generation-evidence.json), [initial bootstrap](tests/integration/proper/bootstrap-evidence.json). |
 | **PropEr 1.5.0 — Erlang types in native properties** (`5640d0715d4b346676267504d8e84398e2a29f75`) | **Tested — scoped pass** | Linux x86-64; Rust 1.100.0; OTP 27.3.4.6 | From pristine sources, both engines agree on the message, macro and opaque-constructor properties and the deliberately false control. The native run reports `missing_constructor_specs` for an exported opaque with missing or incomplete constructor metadata instead of testing with a different generator. [Recorded verdicts](tests/integration/proper/native-type-results.md#proper-typed-message-run), [type syntax coverage and reproduction](tests/integration/proper/README.md#erlang-types-in-native-properties). |
-| **Erlang library corpus — OTP coverage** (41 libraries at pinned commits) | **Not working yet** (static coverage only; 349 of 1,432 probed OTP calls missing) | 2027-01-02; release build of main `3adc57f9`; macOS arm64; OTP 29 | Fourteen libraries resolve fully, and none stops before the call check. Ejabberd reaches its call check with 158 missing calls, in tiers T, X and Y; fast_xml reaches unresolved generator tooling calls. [Current measurement](#otp-coverage--2027-01-02); [2027-01-01 measurement](#otp-coverage--2027-01-01); [2026-12-31 measurement](#otp-coverage--2026-12-31); [2026-12-27 baseline](#otp-coverage--2026-12-27). |
+| **Erlang library corpus — OTP coverage** (41 libraries at pinned commits) | **Not working yet** (static coverage only; 349 of 1,432 probed OTP calls missing) | 2027-01-02; release build of main `3adc57f9`; macOS arm64; OTP 29.1.3 | Fourteen libraries resolve fully, and none stops before the call check. Ejabberd reaches its call check with 158 missing calls, in tiers T, X and Y; fast_xml reaches unresolved generator tooling calls. [Current measurement and per-library tables](#otp-coverage--2027-01-02); [2027-01-01 measurement](#otp-coverage--2027-01-01); [2026-12-31 measurement](#otp-coverage--2026-12-31); [2026-12-27 baseline](#otp-coverage--2026-12-27). |
 | **Cowboy 2.23.0** (`58363252df392d3b24fd680c01fd2994828a599f`) | **Tested — scoped pass** (plain-HTTP and HTTPS hello) | 2026-12-29; main `9c806f0d`; macOS 27 arm64; Rust 1.100.0; OTP 29.1.3 | Pinned Cowboy, Ranch and Cowlib build with deferred undefined calls; none of them is in `ssl`. Native Nera and BEAM both pass the hello, keep-alive, 404, concurrent-client and listener-stop checks on a plain-HTTP and an HTTPS listener at once, with TLS 1.2 and TLS 1.3 requests. HTTP/2, client certificates, production TLS, full upstream suites and other platforms remain unverified. [Pins, commands and scope](#cowboy-plain-http-and-https-hello--2026-12-29). |
 | **Poolboy 1.5.2** (`29be47db8c2be38b18c908e43a80ebb7b9b6116b`) | **Tested — scoped pass** | 2026-12-14; macOS arm64; Rust 1.100.0; OTP 29.1.3 | The same pinned dependency and lifecycle fixture pass natively and on OTP. Covers checkout/checkin, capacity, overflow retirement, borrower exit, worker replacement and monitored shutdown. [Original errors, commands and limits](#poolboy-152-worker-lifecycle). |
 | **OneCached** (upstream revision not pinned in the restart baseline) | **Historical — needs revalidation** | Historical performance runs; not revalidated in the 2026-10-10 restart baseline | Native execution and benchmarking are described in the [performance record](docs/ONECACHED_PERFORMANCE_PLAN.md). The [restart assessment](docs/PROJECT_STATUS.md) requires pinned sources, dependencies and reproducible build/start/stop commands; external-module tests remain skipped there. These results are not a current release gate. |
@@ -1339,41 +1339,167 @@ known byte-order differences: `cookie.setcookie` and
 
 ## OTP coverage — 2027-01-02
 
-A release build of main `3adc57f9` was measured on macOS arm64 with OTP 29
-using `scripts/otp_coverage.py` and the pinned corpus. This run includes the
-SQL and fast_xml parse transforms and the record wildcard fix. The static
-check scanned 41 libraries without parse errors: 349 of 1,432 probed OTP
-functions were missing, 14 libraries resolved fully, and none stopped before
-the call check. The 2027-01-01 run reported 382 missing and 13 libraries
-resolved; this run's code is main `3adc57f9`, and this measurement changed no
-code, so the difference is not explained here.
+This measures which OTP calls 41 widely used Erlang libraries make and how
+`nera check` resolves them. The measured build is main `3adc57f9`; release
+build, macOS arm64, OTP 29.1.3. The libraries are the pinned commits in
+`scripts/otp-coverage/corpus.txt`; reproduce with `scripts/otp_coverage.py`,
+a manual step that fetches them from GitHub into a folder outside the checkout.
 
-| Tier | Missing functions, 2026-12-27 | Now | Libraries needing it now |
-| --- | ---: | ---: | ---: |
-| A stdlib data | 0 | 0 | 0 |
-| B core BIFs and runtime | 26 | 0 | 0 |
-| C behaviours and logger | 6 | 0 | 0 |
-| D files and sockets | 0 | 0 | 0 |
-| E1 crypto | 21 | 0 | 0 |
-| E2 public_key | 30 | 0 | 0 |
-| E3 ssl | 30 | 0 | 0 |
-| F NIF loading | 1 | 1 | 6 |
-| T tooling | 147 | 207 | 17 |
-| X distribution | 28 | 27 | 8 |
-| Y other OTP apps | 115 | 114 | 6 |
+It counts static calls in each library's `src/` tree: remote calls, `fun M:F/A`
+references and auto-imported BIFs. Behaviour callbacks are excluded. A call is
+**missing** when `nera check` reports it unresolved or not defined. The check
+runs nothing, so this is not runtime compatibility.
 
-The 2026-12-27 column is the last per-tier table on record; the 2026-12-31 and
-2027-01-01 runs did not restate tiers. Tier T grew because the fast_xml
-generator (`fxml_gen.erl`) is now checked rather than excluded, so its tooling
-calls are counted. Tier T has missing calls in 17 libraries.
+Each library is checked the way its own build sees it. Its defines are passed
+as `-D`, its ASN.1 sources are compiled with erlc first, an umbrella app is
+checked on its own with its own include folder first, and application names
+come from `.app.src`, `.app`, the erlang.mk `PROJECT` and umbrella apps. Header
+dependencies are linked but not counted. One build-time module of fast_xml is
+left out, and the report lists it with its reason. This run includes the SQL and
+fast_xml parse transforms and the record wildcard fix, and the scan had no parse
+errors.
+
+### Comparison
+
+| Measure | 2026-12-25 (`bfc65401`) | NERA-730 (`b2a07391`) | 2026-12-27 (`dc186ac2`) | 2027-01-01 (`a013a2d7`) | Now (`3adc57f9`) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Probed OTP functions | 1,433 | 1,433 | 1,368 | 1,432 | 1,432 |
+| Missing in `nera check` | 1,013 | 466 | 404 | 382 | **349** |
+| Libraries fully resolved | 3 of 41 | 8 of 41 | 8 of 41 | 13 of 41 | **14 of 41** |
+| Libraries stopped before the call check | 12 of 41 | 6 of 41 | 1 of 41 | 0 of 41 | **0 of 41** |
+
+The last two columns probe the same 1,432 calls, so they compare call for call.
+The earlier columns do not: the 2026-12-27 run left out two fast_xml modules
+and added the ejabberd and emqtt defines, which made its probed set smaller,
+and fast_xml's `fxml_gen.erl` has been counted again since 2026-12-31.
+
+| Tier | 2026-12-25 | NERA-730 | 2026-12-27 | 2027-01-01 | Now |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| A stdlib data | 274 | 0 | 0 | 0 | 0 |
+| B core BIFs and runtime | 136 | 27 | 26 | 27 | 0 |
+| C behaviours and logger | 78 | 6 | 6 | 6 | 0 |
+| D files and sockets | 92 | 0 | 0 | 0 | 0 |
+| E crypto and TLS | 81 | 81 | 81 | 0 | 0 |
+| F NIF loading | 1 | 1 | 1 | 1 | 1 |
+| T tooling | 208 | 208 | 147 | 207 | 207 |
+| X distribution | 28 | 28 | 28 | 27 | 27 |
+| Y other OTP apps | 115 | 115 | 115 | 114 | 114 |
+
+What changed since 2027-01-01:
+
+- The 33 calls that were missing in tiers B and C now resolve. They are the
+  whole difference between 382 and 349.
+- Fourteen libraries miss fewer calls: ejabberd 158 (from 172), p1_utils 30 (37),
+  meck 13 (19), mochiweb 27 (33), goldrush 19 (22), lager 3 (6), recon 12 (15),
+  parse_trans 55 (58), fast_xml 91 (93), and OpenTelemetry, cache_tab, xmpp,
+  PropEr and worker_pool one fewer each.
+- worker_pool now resolves fully; its only missing call was in tier B.
+- No call that resolved on 2027-01-01 is missing now.
+
+Tier T grew after 2026-12-27 because the fast_xml generator (`fxml_gen.erl`) is
+now checked rather than excluded, so its tooling calls are counted.
 
 Ejabberd reaches its call check and has 158 missing calls, in tiers T, X and Y.
-Tier B has none now. Nera's `ejabberd_sql_pt` transform is applied, and the
-check no longer stops at `sql__mark_/1`. Fast_xml has 91 missing functions in
-tiers F and T, including generator tooling such as `beam_lib` and
-`erl_syntax`. Its transform module `fxml_gen_pt.erl` stays excluded; the
-parse transform itself is implemented by Nera. Static resolution is not a
-claim that either library runs.
+Nera's `ejabberd_sql_pt` transform is applied, and the check no longer stops at
+`sql__mark_/1`. Fast_xml has 91 missing functions in tiers F and T, including
+generator tooling such as `beam_lib` and `erl_syntax`. Its transform module
+`fxml_gen_pt.erl` stays excluded; the parse transform itself is implemented by
+Nera. Static resolution is not a claim that either library runs.
+
+### Tiers
+
+The tiers group the missing calls by the parts that would resolve them. Parts
+A to E are the standard library, core runtime, behaviours, files and sockets,
+and crypto and TLS, and none of them has a missing call now. A library's calls
+can span several tiers.
+
+| Tier | Missing functions | Libraries needing it |
+| --- | ---: | ---: |
+| A stdlib data | 0 | 0 |
+| B core BIFs and runtime | 0 | 0 |
+| C behaviours and logger | 0 | 0 |
+| D files and sockets | 0 | 0 |
+| E1 crypto | 0 | 0 |
+| E2 public_key | 0 | 0 |
+| E3 ssl | 0 | 0 |
+| F NIF loading | 1 | 6 |
+| T tooling | 207 | 17 |
+| X distribution | 27 | 8 |
+| Y other OTP apps | 114 | 6 |
+
+Libraries with no missing OTP call once each tier and the ones before it are done:
+
+| Through tier | Libraries resolved |
+| --- | ---: |
+| A stdlib data | 18 |
+| B core BIFs and runtime | 18 |
+| C behaviours and logger | 18 |
+| D files and sockets | 18 |
+| E1 crypto | 18 |
+| E2 public_key | 18 |
+| E3 ssl | 18 |
+| F NIF loading | 20 |
+| T tooling | 30 |
+| X distribution | 35 |
+| Y other OTP apps | 41 |
+
+### Excluded build-time modules
+
+| Library | Module | Reason |
+| --- | --- | --- |
+| processone_fast_xml | src/fxml_gen_pt.erl | the parse transform is implemented by nera; its tooling dependencies are outside the generator check (tier T) |
+
+### Libraries
+
+Each library's missing count comes from the union check. The `nera check`
+column is the library's own run, one per umbrella app for umbrella repositories.
+emqtt, fuse, jose and yconf miss no OTP call, but their own run is unresolved
+because they call modules outside OTP that the check is not given, such as
+optional dependencies. They do not count as fully resolved.
+
+| Library | OTP functions | Missing | Tiers with missing calls | `nera check` | First blocker |
+| --- | ---: | ---: | --- | --- | --- |
+| DeadZen_goldrush | 85 | 19 | T | unresolved (exit 1) | - |
+| Nordix_eredis | 72 | 0 | - | clean (exit 0) | - |
+| beam-telemetry_telemetry | 37 | 0 | - | clean (exit 0) | - |
+| benoitc_erlang-idna | 38 | 0 | - | clean (exit 0) | - |
+| benoitc_hackney | 265 | 6 | T | unresolved (exit 1) | - |
+| benoitc_mimerl | 1 | 0 | - | clean (exit 0) | - |
+| benoitc_unicode_util_compat | 21 | 0 | - | clean (exit 0) | - |
+| certifi_erlang-certifi | 21 | 0 | - | clean (exit 0) | - |
+| davisp_jiffy | 28 | 4 | F, Y | unresolved (exit 1) | - |
+| deadtrickster_ssl_verify_fun.erl | 19 | 0 | - | clean (exit 0) | - |
+| devinus_poolboy | 37 | 0 | - | clean (exit 0) | - |
+| elli-lib_elli | 98 | 1 | X | unresolved (exit 1) | - |
+| emqx_emqtt | 135 | 0 | - | unresolved (exit 1) | - |
+| epgsql_epgsql | 112 | 0 | - | clean (exit 0) | - |
+| eproxus_meck | 98 | 13 | T, X | unresolved (exit 1) | - |
+| erlang-lager_lager | 196 | 3 | T | unresolved (exit 1) | - |
+| erlware_erlware_commons | 154 | 7 | T | unresolved (exit 1) | - |
+| ferd_recon | 133 | 12 | T, X | unresolved (exit 1) | - |
+| inaka_worker_pool | 84 | 0 | - | clean (exit 0) | - |
+| jlouis_fuse | 43 | 0 | - | unresolved (exit 1) | - |
+| mochi_mochiweb | 245 | 27 | T, Y | unresolved (exit 1) | - |
+| mysql-otp_mysql-otp | 97 | 0 | - | clean (exit 0) | - |
+| ninenines_cowboy | 117 | 3 | T | unresolved (exit 1) | - |
+| ninenines_cowlib | 99 | 0 | - | clean (exit 0) | - |
+| ninenines_gun | 142 | 3 | T | unresolved (exit 1) | - |
+| ninenines_ranch | 188 | 9 | T | unresolved (exit 1) | - |
+| open-telemetry_opentelemetry-erlang | 205 | 6 | Y | unresolved (exit 1) | - |
+| potatosalad_erlang-jose | 165 | 0 | - | unresolved (exit 1) | - |
+| processone_cache_tab | 70 | 5 | F, X | unresolved (exit 1) | - |
+| processone_ejabberd | 753 | 158 | T, X, Y | unresolved (exit 1) | - |
+| processone_fast_xml | 221 | 91 | F, T | unresolved (exit 1) | - |
+| processone_fast_yaml | 24 | 1 | F | unresolved (exit 1) | - |
+| processone_p1_utils | 195 | 30 | T, X, Y | unresolved (exit 1) | - |
+| processone_stringprep | 4 | 1 | F | unresolved (exit 1) | - |
+| processone_xmpp | 155 | 10 | F, T | unresolved (exit 1) | - |
+| processone_yconf | 86 | 0 | - | unresolved (exit 1) | - |
+| proper-testing_proper | 353 | 26 | T, X | unresolved (exit 1) | - |
+| sile_jsone | 43 | 0 | - | clean (exit 0) | - |
+| talentdeficit_jsx | 36 | 0 | - | clean (exit 0) | - |
+| uwiger_gproc | 146 | 13 | T, X, Y | unresolved (exit 1) | - |
+| uwiger_parse_trans | 139 | 55 | T | unresolved (exit 1) | - |
 
 ## OTP coverage — 2027-01-01
 
@@ -1414,51 +1540,13 @@ resolution is not a claim that either library runs.
 
 ## OTP coverage — 2026-12-27
 
-This measures which OTP calls 41 widely used Erlang libraries make and how
-`nera check` resolves them. The measured build is main `dc186ac2` with this coverage script; release
-build, macOS arm64, OTP 29. The libraries are the pinned commits in
-`scripts/otp-coverage/corpus.txt`; reproduce with `scripts/otp_coverage.py`,
-a manual step that fetches them from GitHub into a folder outside the checkout.
-
-It counts static calls in each library's `src/` tree: remote calls, `fun M:F/A`
-references and auto-imported BIFs. Behaviour callbacks are excluded. A call is
-**missing** when `nera check` reports it unresolved or not defined. The check
-runs nothing, so this is not runtime compatibility.
-
-Each library is checked the way its own build sees it. Its defines are passed
-as `-D`, its ASN.1 sources are compiled with erlc first, an umbrella app is
-checked on its own with its own include folder first, and application names
-come from `.app.src`, `.app`, the erlang.mk `PROJECT` and umbrella apps. Header
-dependencies are linked but not counted. Two build-time generator modules of
-fast_xml are left out, and the report lists them with their reasons.
-
-### Comparison
-
-| Measure | 2026-12-25 (`bfc65401`) | NERA-730 (`b2a07391`) | Now (`dc186ac2`) |
-| --- | ---: | ---: | ---: |
-| Probed OTP functions | 1,433 | 1,433 | 1,368 |
-| Missing in `nera check` | 1,013 | 466 | **404** |
-| Libraries fully resolved | 3 of 41 | 8 of 41 | **8 of 41** |
-| Libraries stopped before the call check | 12 of 41 | 6 of 41 | **1 of 41** |
-
-The probed set is smaller than before (1,368 against 1,433) because the two
-excluded fast_xml modules and the ejabberd and emqtt defines change which calls
-the scan sees. The missing counts are therefore not a call-for-call comparison.
-
-| Tier | 2026-12-25 | NERA-730 | Now |
-| --- | ---: | ---: | ---: |
-| A stdlib data | 274 | 0 | 0 |
-| B core BIFs and runtime | 136 | 27 | 26 |
-| C behaviours and logger | 78 | 6 | 6 |
-| D files and sockets | 92 | 0 | 0 |
-| E crypto and TLS | 81 | 81 | E1 crypto 21, E2 public_key 30, E3 ssl 30 |
-| F NIF loading | 1 | 1 | 1 |
-| T tooling | 208 | 208 | 147 |
-| X distribution | 28 | 28 | 28 |
-| Y other OTP apps | 115 | 115 | 115 |
-
-Tier E is split into crypto (E1), public_key (E2) and ssl (E3) from this
-rerun on; the earlier runs counted it as one tier.
+Main `dc186ac2` was measured on macOS arm64 with OTP 29: 404 of 1,368 probed
+OTP functions were missing, 8 of 41 libraries resolved fully and one stopped
+before the call check. The [current comparison](#comparison) keeps these totals
+and the tier counts; the per-library tables of this run are in this file at
+commit `ef6cd5da`. Tier E is split into crypto (E1, 21 missing), public_key
+(E2, 30) and ssl (E3, 30) from this run on. Both fast_xml generator modules were
+excluded, because Nera did not run their parse transform then.
 
 What changed since NERA-730:
 
@@ -1476,95 +1564,3 @@ What changed since NERA-730:
   complete; Nera has run it since 2026-12-31 (see that section).
 - fast_xml's generator modules are excluded, and its check runs with 6 missing
   calls.
-
-The tiers group the missing calls by the parts that would resolve them. Parts
-A to E are the missing standard library, core runtime, behaviours, files and
-sockets, and TLS. A library's calls can span several tiers.
-
-### Tiers
-
-| Tier | Missing functions | Libraries needing it |
-| --- | ---: | ---: |
-| A stdlib data | 0 | 0 |
-| B core BIFs and runtime | 26 | 14 |
-| C behaviours and logger | 6 | 1 |
-| D files and sockets | 0 | 0 |
-| E1 crypto | 21 | 6 |
-| E2 public_key | 30 | 9 |
-| E3 ssl | 30 | 11 |
-| F NIF loading | 1 | 6 |
-| T tooling | 147 | 17 |
-| X distribution | 28 | 9 |
-| Y other OTP apps | 115 | 7 |
-
-Libraries fully resolved once each tier and the ones before it are done:
-
-| Through tier | Libraries resolved |
-| --- | ---: |
-| A stdlib data | 10 |
-| B core BIFs and runtime | 11 |
-| C behaviours and logger | 11 |
-| D files and sockets | 11 |
-| E1 crypto | 11 |
-| E2 public_key | 14 |
-| E3 ssl | 18 |
-| F NIF loading | 20 |
-| T tooling | 28 |
-| X distribution | 34 |
-| Y other OTP apps | 41 |
-
-### Excluded build-time modules
-
-| Library | Module | Reason |
-| --- | --- | --- |
-| processone_fast_xml | src/fxml_gen.erl | build-time code generator; it uses the fxml_gen_pt parse transform, which nera did not run at this measurement (tier T). Since 2026-12-31 it is checked, not excluded (see that section) |
-| processone_fast_xml | src/fxml_gen_pt.erl | parse transform of the build-time generator; nera did not run it at this measurement (tier T). It stays excluded since 2026-12-31 |
-
-### Libraries
-
-Each library's missing count comes from the union check. The `nera check`
-column is the library's own run, one per umbrella app for umbrella repositories.
-
-| Library | OTP functions | Missing | Tiers with missing calls | `nera check` | First blocker |
-| --- | ---: | ---: | --- | --- | --- |
-| DeadZen_goldrush | 85 | 22 | B, T | unresolved (exit 1) | - |
-| Nordix_eredis | 72 | 2 | E3 | unresolved (exit 1) | - |
-| beam-telemetry_telemetry | 37 | 0 | - | clean (exit 0) | - |
-| benoitc_erlang-idna | 38 | 0 | - | clean (exit 0) | - |
-| benoitc_hackney | 265 | 22 | E2, E3, T | unresolved (exit 1) | - |
-| benoitc_mimerl | 1 | 0 | - | clean (exit 0) | - |
-| benoitc_unicode_util_compat | 21 | 0 | - | clean (exit 0) | - |
-| certifi_erlang-certifi | 21 | 1 | E2 | unresolved (exit 1) | - |
-| davisp_jiffy | 28 | 4 | F, Y | unresolved (exit 1) | - |
-| deadtrickster_ssl_verify_fun.erl | 19 | 2 | E2 | unresolved (exit 1) | - |
-| devinus_poolboy | 37 | 0 | - | clean (exit 0) | - |
-| elli-lib_elli | 98 | 9 | E3, X | unresolved (exit 1) | - |
-| emqx_emqtt | 135 | 9 | E2, E3 | unresolved (exit 1) | - |
-| epgsql_epgsql | 112 | 7 | E1, E3 | unresolved (exit 1) | - |
-| eproxus_meck | 98 | 19 | B, T, X | unresolved (exit 1) | - |
-| erlang-lager_lager | 196 | 6 | B, T | unresolved (exit 1) | - |
-| erlware_erlware_commons | 154 | 7 | T | unresolved (exit 1) | - |
-| ferd_recon | 133 | 15 | B, T, X | unresolved (exit 1) | - |
-| inaka_worker_pool | 84 | 1 | B | unresolved (exit 1) | - |
-| jlouis_fuse | 43 | 0 | - | unresolved (exit 1) | - |
-| mochi_mochiweb | 245 | 48 | B, E1, E3, T, Y | unresolved (exit 1) | - |
-| mysql-otp_mysql-otp | 97 | 4 | E2, E3 | unresolved (exit 1) | - |
-| ninenines_cowboy | 117 | 5 | E3, T | unresolved (exit 1) | - |
-| ninenines_cowlib | 99 | 0 | - | clean (exit 0) | - |
-| ninenines_gun | 142 | 13 | E2, E3, T | unresolved (exit 1) | - |
-| ninenines_ranch | 188 | 33 | E3, T, X | unresolved (exit 1) | - |
-| open-telemetry_opentelemetry-erlang | 205 | 7 | B, Y | unresolved (exit 1) | - |
-| potatosalad_erlang-jose | 165 | 44 | E1, E2 | unresolved (exit 1) | - |
-| processone_cache_tab | 70 | 6 | B, F, X | unresolved (exit 1) | - |
-| processone_ejabberd | 753 | 186 | B, E1, E2, E3, T, X, Y | stopped (exit 1) | error: function 'sql__mark_/1' is undefined |
-| processone_fast_xml | 45 | 6 | B, F, T | unresolved (exit 1) | - |
-| processone_fast_yaml | 24 | 1 | F | unresolved (exit 1) | - |
-| processone_p1_utils | 195 | 38 | B, C, E1, T, X, Y | unresolved (exit 1) | - |
-| processone_stringprep | 4 | 1 | F | unresolved (exit 1) | - |
-| processone_xmpp | 155 | 19 | B, E1, E2, F, T, Y | unresolved (exit 1) | - |
-| processone_yconf | 86 | 0 | - | unresolved (exit 1) | - |
-| proper-testing_proper | 353 | 27 | B, T, X | unresolved (exit 1) | - |
-| sile_jsone | 43 | 0 | - | clean (exit 0) | - |
-| talentdeficit_jsx | 36 | 0 | - | clean (exit 0) | - |
-| uwiger_gproc | 146 | 13 | T, X, Y | unresolved (exit 1) | - |
-| uwiger_parse_trans | 139 | 58 | B, T | unresolved (exit 1) | - |

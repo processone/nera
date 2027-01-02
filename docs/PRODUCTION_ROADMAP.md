@@ -20,16 +20,18 @@ serving until all four gates pass for the chosen service.
 ## OTP coverage track
 
 Standard OTP coverage is a separate track. It is not a pilot gate, and the
-pilot estimate above excludes it. Parts 1 to 7 of the track are merged. The
-measured gap on Nera main `a013a2d7` (NERA-910 landed) is 382 of 1,432
-probed OTP functions called by the 41 widely used Erlang libraries. That is down
-from 404 of 1,368 on 2026-12-27 and 1,013 of 1,433 on 2026-12-25. 13 of the 41
-libraries resolve fully, up from 8 on 2026-12-27, and no library stops before
-the call check: ejabberd now reaches it, with 172 missing calls in tiers B, T, X
-and Y. The per-library tables in the [coverage report](../COMPATIBILITY.md#otp-coverage--2026-12-27)
-still hold the 2026-12-27 run; this page does not refresh them.
+pilot estimate above excludes it. Parts 1 to 9 of the track are merged, and so
+are the tier B and C leftovers (NERA-743). The measured gap on Nera main
+`3adc57f9` is 349 of 1,432 probed OTP functions called by the 41 widely used
+Erlang libraries. That is down from 382 on 2027-01-01 (main `a013a2d7`), 404 of
+1,368 on 2026-12-27 and 1,013 of 1,433 on 2026-12-25. 14 of the 41 libraries
+resolve fully, up from 8 on 2026-12-27, and no library stops before the call
+check. Tiers A to E have no missing call left: the gap is tooling (207), other
+OTP applications (114), distribution (27) and NIF loading (1). Ejabberd has 158
+missing calls, in tiers T, X and Y. The per-library tables are in the
+[coverage report](../COMPATIBILITY.md#otp-coverage--2027-01-02).
 
-The next work is the plan from NERA-730, in these parts:
+The work followed the plan from NERA-730, in these parts:
 
 | Plan part | Work | Measured gap it closes |
 | --- | --- | --- |
@@ -44,13 +46,10 @@ The next work is the plan from NERA-730, in these parts:
 | 9. TLS server | 6 ssl functions after parts 5 and 8 | The rest of tier E3 |
 
 The ejabberd SQL parse transform and fast_xml's generator parse transform were
-rebuilt in Rust (NERA-744), so they are no longer backlog. One backlog part is
-filed and not started: the 33 tier B and C leftovers in 14 libraries (careful
-review, NERA-743). Parts 1 to 9 are estimated at 12.5 to 21.5 engineer-weeks.
-The backlog estimate of 4 to 7 engineer-weeks was set before the transform
-rebuild landed and has not been re-estimated. Tier T, and tiers X and Y beyond
-these parts, stay unplanned. Each part reruns the measurement and quotes
-the delta.
+rebuilt in Rust (NERA-744), and the 33 tier B and C leftovers in 14 libraries
+are merged (NERA-743), so no part of this plan is open. Parts 1 to 9 were
+estimated at 12.5 to 21.5 engineer-weeks and the backlog at 4 to 7. Tiers F, T,
+X and Y stay unplanned. Each part reruns the measurement and quotes the delta.
 
 ## Where things stand
 
