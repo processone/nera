@@ -245,6 +245,13 @@ remain at version 0.1.2. The earlier `v0.1.2-experimental` prerelease is separat
   processors, the same receives took 1.31 context switches and 75 µs each
   instead of 1.72 and 87 µs, in the same wall time. Active-mode sockets and
   Windows sockets wake their workers as before.
+- Wakes for sockets or timers that finish close together go to different
+  workers: a batch skips the workers an earlier one has woken that are not up
+  yet. Before, those were woken again, too few workers got up, and processes
+  waited behind another's long native call. On a 36-core Mac, 16 processes
+  each receiving from its own socket and then running a 0.7 ms `erlang:md5/1`
+  call, 80 times over, took 72 ms instead of 77 ms, and receives that waited
+  more than 0.3 ms fell from 1.1% to 0.1% in the median run.
 - The thread that waits on sockets for `gen_udp` goes back to sleep once it
   has taken in a burst of waits, cancels and closes. Each one used to send it
   a wake signal, and it read at most 16 a turn, so a burst left a backlog that

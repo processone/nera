@@ -264,7 +264,7 @@ fn io_worker_loop(
 pub(crate) fn wake_process_with_result(pid: ProcessId, result: IoResult) {
     if complete_io(pid, result) {
         if let Some(sched) = crate::scheduler::global_scheduler() {
-            sched.wake_workers(1);
+            sched.wake_one();
         }
     }
 }

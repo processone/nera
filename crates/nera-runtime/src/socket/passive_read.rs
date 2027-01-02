@@ -515,7 +515,7 @@ fn signal(process: &Arc<ProcessEntry>, flag: u8) -> bool {
 fn off_reactor(queued: bool) {
     if queued {
         if let Some(scheduler) = crate::scheduler::global_scheduler() {
-            scheduler.wake_workers(1);
+            scheduler.wake_one();
         }
     }
 }

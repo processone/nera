@@ -46,7 +46,7 @@ fn push_active_fragment(
             .runnable_count
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         sched.injector.push(dest);
-        sched.wake_workers(1);
+        sched.wake_one();
     }
 }
 

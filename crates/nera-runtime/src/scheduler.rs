@@ -64,6 +64,9 @@ thread_local! {
 /// `wake_parked_batch`.
 pub(crate) struct ParkedWorkers {
     words: Vec<AtomicU64>,
+    /// One bit per worker a batch has unparked that has not left its park,
+    /// so that the next batch wakes another.
+    woken: Vec<AtomicU64>,
     /// Idle workers in a timed park, polling to steal. While one polls, a
     /// worker whose process used its slice leaves the work behind it to the
     /// poller: work a woken worker cannot reach, such as a busy worker's
@@ -76,10 +79,14 @@ pub(crate) struct ParkedWorkers {
 
 impl ParkedWorkers {
     pub(crate) fn new(num_workers: usize) -> Self {
-        Self {
-            words: (0..num_workers.div_ceil(64).max(1))
+        let mask = || {
+            (0..num_workers.div_ceil(64).max(1))
                 .map(|_| AtomicU64::new(0))
-                .collect(),
+                .collect()
+        };
+        Self {
+            words: mask(),
+            woken: mask(),
             polling: AtomicUsize::new(0),
             check_requested: AtomicBool::new(false),
         }
@@ -119,11 +126,17 @@ impl ParkedWorkers {
     /// and then rechecks the queues cannot miss a push whose producer saw the
     /// bit clear.
     pub(crate) fn mark(&self, worker: usize) {
+        self.woken[worker / 64].fetch_and(!(1 << (worker % 64)), Ordering::SeqCst);
         self.words[worker / 64].fetch_or(1 << (worker % 64), Ordering::SeqCst);
     }
 
     pub(crate) fn unmark(&self, worker: usize) {
         self.words[worker / 64].fetch_and(!(1 << (worker % 64)), Ordering::SeqCst);
+        self.woken[worker / 64].fetch_and(!(1 << (worker % 64)), Ordering::SeqCst);
+    }
+
+    fn set_woken(&self, worker: usize) {
+        self.woken[worker / 64].fetch_or(1 << (worker % 64), Ordering::SeqCst);
     }
 
     #[cfg(test)]
@@ -131,10 +144,11 @@ impl ParkedWorkers {
         self.words[worker / 64].load(Ordering::SeqCst) & (1 << (worker % 64)) != 0
     }
 
-    /// Marked workers, lowest first, leaving their bits set.
-    fn marked(&self) -> impl Iterator<Item = usize> + '_ {
+    /// Marked workers no batch has woken, lowest first, leaving their bits
+    /// set.
+    fn unwoken(&self) -> impl Iterator<Item = usize> + '_ {
         self.words.iter().enumerate().flat_map(|(index, word)| {
-            let mut bits = word.load(Ordering::SeqCst);
+            let mut bits = word.load(Ordering::SeqCst) & !self.woken[index].load(Ordering::SeqCst);
             std::iter::from_fn(move || {
                 (bits != 0).then(|| {
                     let bit = bits.trailing_zeros() as usize;
@@ -147,10 +161,25 @@ impl ParkedWorkers {
 
     /// Clear and return one marked worker, if any.
     pub(crate) fn claim(&self) -> Option<usize> {
+        self.claim_among(|_| u64::MAX)
+    }
+
+    /// `claim`, but only a worker no batch has woken.
+    fn claim_unwoken(&self) -> Option<usize> {
+        self.claim_among(|index| !self.woken[index].load(Ordering::SeqCst))
+    }
+
+    /// Clear and return one marked worker that `allowed`, a mask per word,
+    /// lets through.
+    fn claim_among(&self, allowed: impl Fn(usize) -> u64) -> Option<usize> {
         for (index, word) in self.words.iter().enumerate() {
             let mut bits = word.load(Ordering::SeqCst);
-            while bits != 0 {
-                let bit = bits.trailing_zeros() as usize;
+            loop {
+                let candidates = bits & allowed(index);
+                if candidates == 0 {
+                    break;
+                }
+                let bit = candidates.trailing_zeros() as usize;
                 match word.compare_exchange(
                     bits,
                     bits & !(1 << bit),
@@ -206,8 +235,12 @@ fn unpark_worker(threads: &[OnceLock<thread::Thread>], worker: usize) {
 /// Wake one parked worker per process in a batch of `count` the caller has
 /// queued, never more than have marked themselves parked.
 ///
-/// One is claimed, as any other single wake is, so a batch of one wakes
-/// exactly one worker, as `wake_parked` does. The rest are unparked and keep
+/// A batch skips the workers an earlier batch woke that are still in their
+/// park, so that batches close together get one worker up per process: waking
+/// the same ones again left the later batch's processes waiting behind the
+/// earlier one's, for as long as a native call lasts. One worker is claimed,
+/// as any other single wake does, and from a woken one if no other sleeps, so
+/// a batch always wakes a sleeper when there is one. The rest are unparked and keep
 /// their bits until they leave their park: a wake that the first workers pass
 /// along the chain in `worker_loop` while these are still waking lands on one
 /// of them instead of on a worker still asleep. Claiming them all sent those passed-along wakes
@@ -215,9 +248,10 @@ fn unpark_worker(threads: &[OnceLock<thread::Thread>], worker: usize) {
 /// receive timeouts took about 19 wakes a round on Linux, more context
 /// switches than waking every worker, and 16 passive receives the reactor
 /// made ready together took 1.76 context switches each on macOS instead of
-/// 1.44. A wake from elsewhere in the same window also lands on a worker that
-/// is already waking; that worker still rechecks the queues, so the work waits
-/// for it instead of for a fresh one, and is never lost.
+/// 1.44. A wake from elsewhere in the same window, which claims as
+/// `wake_parked` does, can also land on a worker that is already waking; that
+/// worker still rechecks the queues, so the work waits for it instead of for a
+/// fresh one, and is never lost.
 pub(crate) fn wake_parked_batch(
     parked: &ParkedWorkers,
     threads: &[OnceLock<thread::Thread>],
@@ -226,18 +260,23 @@ pub(crate) fn wake_parked_batch(
     if count == 0 {
         return;
     }
-    // Its fence also orders the caller's pushes before `marked` reads the bits.
-    wake_parked(parked, threads, 1);
-    for worker in parked.marked().take(count - 1) {
+    // Orders the caller's queue pushes before reading the parked bits.
+    std::sync::atomic::fence(Ordering::SeqCst);
+    let wake = |worker| {
+        parked.set_woken(worker);
         unpark_worker(threads, worker);
+    };
+    if let Some(worker) = parked.claim_unwoken().or_else(|| parked.claim()) {
+        wake(worker);
     }
+    parked.unwoken().take(count - 1).for_each(wake);
 }
 
 /// Wake one sleeping worker of the process-wide scheduler for a process just
 /// queued on its injector.
 pub(crate) fn wake_one_worker() {
     if let Some(sched) = global_scheduler() {
-        sched.wake_workers(1);
+        sched.wake_one();
     }
 }
 
@@ -358,6 +397,12 @@ impl SchedulerHandle {
         wake_parked_batch(&self.parked, &self.worker_threads, count);
     }
 
+    /// Wake one sleeping worker for a process just queued on the injector on
+    /// its own, outside any batch.
+    pub(crate) fn wake_one(&self) {
+        wake_parked(&self.parked, &self.worker_threads, 1);
+    }
+
     /// Allocate a unique encodable PID, failing closed on domain exhaustion.
     #[inline]
     pub fn next_pid(&self) -> ProcessId {
@@ -440,7 +485,7 @@ impl SchedulerHandle {
                 // Waking a sleeper can cost a context switch per message hop;
                 // do not add that cost to unhomed spawns.
                 if homed {
-                    self.wake_workers(1);
+                    self.wake_one();
                 }
             }
             return;
@@ -6304,6 +6349,45 @@ mod tests {
             "the chain woke worker {} after a wake for two unparked {flushed:?}",
             chained[0]
         );
+    }
+
+    // Goal: batches close together reach different workers, so that one gets up
+    // per queued process. Waking the ones an earlier batch already woke left
+    // later processes waiting behind long native calls. With every sleeper
+    // woken a batch still wakes one, and a worker that parks again is woken as
+    // any other. The registered threads never leave a park, so the marked bits
+    // and the unparks are all the state there is.
+    #[test]
+    fn a_batch_wakes_other_workers_than_an_earlier_one() {
+        const WORKERS: usize = 5;
+        let ids: Vec<usize> = (0..WORKERS).collect();
+        let workers = TestWorkers::start(WORKERS, &[], &ids);
+        let mark_all = || ids.iter().for_each(|&id| workers.parked.mark(id));
+        let batch = |count| unparks_of(|| workers.handle().wake_workers(count));
+
+        mark_all();
+        let first = batch(3);
+        // A message's wake is a lone one: it claims as before, woken or not.
+        let (_, entry) = new_entry(&workers.scheduler, stamp_run);
+        entry.last_worker.store(1, Ordering::Relaxed);
+        CURRENT_WORKER.with(|worker| worker.set(0));
+        let lone = unparks_of(|| workers.handle().dispatch_to_worker(entry));
+        CURRENT_WORKER.with(|worker| worker.set(u8::MAX));
+        assert_eq!(lone, [first[1]], "a message's wake after {first:?}");
+        let second = batch(2);
+        assert_eq!(
+            distinct(&[first.clone(), second.clone()].concat()).len(),
+            WORKERS,
+            "batches of 3 and 2 unparked {first:?} then {second:?} of {WORKERS} parked"
+        );
+        assert_eq!(
+            batch(2).len(),
+            1,
+            "with every sleeper woken a batch still wakes one"
+        );
+
+        mark_all();
+        assert_eq!(distinct(&batch(3)).len(), 3, "parked again");
     }
 
     // Goal: no wake is lost when a worker parks. Two windows: work queued before
