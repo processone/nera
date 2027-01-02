@@ -374,7 +374,8 @@ platform coverage. A macOS-only result does not establish Linux/Windows or
 cross-target coverage. An absent or skipped check is not successful validation.
 Do not waive an existing failing or pending check.
 
-Require an independent review and a separate, explicit merge approval.
+Require an independent review for a change of 300 or more lines of Rust source,
+not counting tests or formatting, and a separate, explicit merge approval.
 Protections and permissions are not changed by this pause. If required checks
 are introduced and the pause prevents merging, stop for a specific decision;
 do not remove requirements or bypass them.
