@@ -153,6 +153,7 @@ impl MatchSpec<'_> {
         whole: bool,
     ) -> Option<Expr> {
         Some(match pattern {
+            Pattern::Arithmetic(..) => self.pattern(pattern.folded(), vars, whole)?,
             Pattern::Wildcard(span) => self.atom("_", *span),
             Pattern::Variable(name, span) => self.head_variable(*name, *span, vars),
             Pattern::Integer(n, span) => Expr::Integer(*n, *span),

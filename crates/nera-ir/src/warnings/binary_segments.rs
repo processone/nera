@@ -199,6 +199,7 @@ fn check_pattern(pat: &ast::Pattern, diagnostics: &mut Vec<Diagnostic>) {
         | ast::Pattern::Char(..)
         | ast::Pattern::BigInteger(..)
         | ast::Pattern::Float(..)
+        | ast::Pattern::Arithmetic(..)
         | ast::Pattern::Atom(..)
         | ast::Pattern::String(..)
         | ast::Pattern::Nil(_) => {}

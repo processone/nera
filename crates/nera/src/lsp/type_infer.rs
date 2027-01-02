@@ -163,6 +163,7 @@ fn infer_type_from_pattern(pat: &ast::Pattern, source: &str) -> HeuristicType {
             HeuristicType::Integer
         }
         ast::Pattern::Float(_, _) => HeuristicType::Float,
+        ast::Pattern::Arithmetic(..) => infer_type_from_pattern(pat.folded(), source),
         ast::Pattern::Atom(_, span) => {
             let text = span_text(source, *span);
             match text {

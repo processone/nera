@@ -805,6 +805,7 @@ impl<'src> Formatter<'src> {
             | Pattern::Char(_, span)
             | Pattern::BigInteger(_, span)
             | Pattern::Float(_, span) => text(self.verbatim_span(*span)),
+            Pattern::Arithmetic(..) => text(self.verbatim_span(pattern_span(pat))),
             Pattern::Atom(id, _) => self.format_atom(*id),
             Pattern::String(s, _) => text(format!("\"{}\"", escape_string(s))),
             Pattern::Tuple(elems, span) => {

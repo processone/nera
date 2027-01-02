@@ -463,6 +463,7 @@ impl Fxml<'_> {
             }
             Pattern::Variable(id, _) => Some(self.primitive("var", Expr::Atom(*id, span), span)),
             Pattern::Atom(id, _) => self.expression(&Expr::Atom(*id, span)),
+            Pattern::Arithmetic(arithmetic) => self.operator_tree(&arithmetic.expression),
             Pattern::Integer(value, _) => self.expression(&Expr::Integer(*value, span)),
             Pattern::Char(literal, _) => Some(self.character(literal, span)),
             Pattern::BigInteger(value, _) => {
@@ -570,7 +571,7 @@ impl Fxml<'_> {
                         segment.size.as_deref(),
                         &segment.type_spec,
                         segment.span,
-                        pattern_span(&segment.value),
+                        Self::pattern_anchor(&segment.value, pattern_span(&segment.value)),
                     )?);
                 }
                 let fields = self.list(fields, span);
@@ -578,6 +579,25 @@ impl Fxml<'_> {
             }
             _ => None,
         }
+    }
+
+    fn pattern_anchor(pattern: &Pattern, fallback: Span) -> Span {
+        match pattern {
+            Pattern::Arithmetic(arithmetic) => arithmetic.first,
+            _ => fallback,
+        }
+    }
+
+    fn single_pattern_clause(
+        &mut self,
+        pattern: &Pattern,
+        guard: &Option<Guard>,
+        body: &[Expr],
+        span: Span,
+    ) -> Option<Expr> {
+        let anchor = Self::pattern_anchor(pattern, span);
+        let pattern = self.pattern(pattern)?;
+        self.quoted_clause(vec![pattern], guard, body, span, anchor)
     }
 
     fn clause(
@@ -591,7 +611,7 @@ impl Fxml<'_> {
             .iter()
             .map(|pattern| self.pattern(pattern))
             .collect::<Option<Vec<_>>>()?;
-        self.quoted_clause(patterns, guard, body, span)
+        self.quoted_clause(patterns, guard, body, span, span)
     }
 
     fn quoted_clause(
@@ -600,6 +620,7 @@ impl Fxml<'_> {
         guard: &Option<crate::ast::Guard>,
         body: &[Expr],
         span: Span,
+        anchor: Span,
     ) -> Option<Expr> {
         let guard = match guard {
             Some(guard) => self.guard(guard, span)?,
@@ -613,7 +634,7 @@ impl Fxml<'_> {
         let body = self.list(body, span);
         let tag = self.atom("clause", span);
         let data = Expr::tuple(vec![tag, patterns, guard, body], span);
-        Some(self.tree("clause", data, span, span))
+        Some(self.tree("clause", data, span, anchor))
     }
 
     fn guard(&mut self, guard: &Guard, span: Span) -> Option<Expr> {
@@ -642,15 +663,14 @@ impl Fxml<'_> {
     fn catch_clause(&mut self, clause: &crate::ast::CatchClause) -> Option<Expr> {
         let span = clause.span;
         if matches!(clause.class, CatchClass::Throw) {
-            let prefix = self
-                .source
-                .get(span.start..pattern_span(&clause.pattern).start)?;
+            let pattern = Self::pattern_anchor(&clause.pattern, pattern_span(&clause.pattern));
+            let prefix = self.source.get(span.start..pattern.start)?;
             let explicit = Lexer::new(prefix)
                 .filter_map(Result::ok)
                 .any(|(token, _)| token == Token::Colon);
             if !explicit {
-                return self.clause(
-                    std::slice::from_ref(&clause.pattern),
+                return self.single_pattern_clause(
+                    &clause.pattern,
                     &clause.guard,
                     &clause.body,
                     span,
@@ -679,7 +699,7 @@ impl Fxml<'_> {
         let tag = self.atom("class_qualifier", span);
         let data = Expr::tuple(vec![tag, class, reason, stack], span);
         let qualifier = self.tree_at("class_qualifier", data, span, Expr::Integer(0, span));
-        self.quoted_clause(vec![qualifier], &clause.guard, &clause.body, span)
+        self.quoted_clause(vec![qualifier], &clause.guard, &clause.body, span, span)
     }
 
     fn expression(&mut self, expr: &Expr) -> Option<Expr> {
@@ -919,8 +939,8 @@ impl Fxml<'_> {
                 let of = of_clauses
                     .iter()
                     .map(|clause| {
-                        self.clause(
-                            std::slice::from_ref(&clause.pattern),
+                        self.single_pattern_clause(
+                            &clause.pattern,
                             &clause.guard,
                             &clause.body,
                             clause.span,
@@ -979,8 +999,8 @@ impl Fxml<'_> {
                     let anchor = Span::new(span.start + keyword.start, span.start + keyword.end);
                     let mut clauses = Vec::new();
                     for clause in else_clauses {
-                        clauses.push(self.clause(
-                            std::slice::from_ref(&clause.pattern),
+                        clauses.push(self.single_pattern_clause(
+                            &clause.pattern,
                             &clause.guard,
                             &clause.body,
                             clause.span,
@@ -1004,6 +1024,7 @@ impl Fxml<'_> {
                             &Some(clause.guard.clone()),
                             &clause.body,
                             clause.span,
+                            clause.span,
                         )
                     })
                     .collect::<Option<Vec<_>>>()?;
@@ -1014,8 +1035,8 @@ impl Fxml<'_> {
                 let clauses = clauses
                     .iter()
                     .map(|clause| {
-                        self.clause(
-                            std::slice::from_ref(&clause.pattern),
+                        self.single_pattern_clause(
+                            &clause.pattern,
                             &clause.guard,
                             &clause.body,
                             clause.span,
@@ -1043,8 +1064,8 @@ impl Fxml<'_> {
                 let clauses = clauses
                     .iter()
                     .map(|clause| {
-                        self.clause(
-                            std::slice::from_ref(&clause.pattern),
+                        self.single_pattern_clause(
+                            &clause.pattern,
                             &clause.guard,
                             &clause.body,
                             clause.span,

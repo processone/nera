@@ -332,6 +332,7 @@ fn compile_single_pattern_impl(
     let test_block = builder.fresh_block_with_id();
     builder.start_block(test_block);
 
+    let pattern = pattern.folded();
     match pattern {
         Pattern::Wildcard(_) => {
             // Always matches — go to body or next scrutinee
@@ -1810,6 +1811,7 @@ fn compile_single_pattern_impl(
             unreachable!("record and prefix patterns are desugared before matching");
         }
 
+        Pattern::Arithmetic(..) => unreachable!("arithmetic was folded before matching"),
         Pattern::MacroCall { .. } => unreachable!("MacroCall only in formatter path"),
     }
 

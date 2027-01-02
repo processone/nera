@@ -1,5 +1,6 @@
 use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use string_interner::{DefaultStringInterner, DefaultSymbol, Symbol};
 
@@ -1519,11 +1520,15 @@ impl<'src> Parser<'src> {
         }
     }
 
-    fn first_pattern_annotation(&self, mut token: usize) -> Span {
+    fn first_pattern_token(&self, mut token: usize) -> usize {
         while self.tokens[token].0 == Token::LParen {
             token += 1;
         }
-        self.stacktrace_span(token)
+        token
+    }
+
+    fn first_pattern_annotation(&self, token: usize) -> Span {
+        self.stacktrace_span(self.first_pattern_token(token))
     }
 
     fn prepend_annotation(&mut self, span: Span) {
@@ -2636,9 +2641,10 @@ impl<'src> Parser<'src> {
         // `++` is right associative: each prefix's span reaches the chain's end.
         let mut prefixes = Vec::new();
         loop {
+            let first = self.pos;
             let start = self.current_span();
             let operand = self.parse_pattern_primary()?;
-            let operand = self.parse_pattern_arithmetic(operand, 10)?;
+            let operand = self.parse_pattern_arithmetic(operand, first, 10)?;
             if self.eat(&Token::PlusPlus) {
                 prefixes.push((operand, start));
                 continue;
@@ -2705,6 +2711,7 @@ impl<'src> Parser<'src> {
     fn parse_pattern_arithmetic(
         &mut self,
         mut lhs: Pattern,
+        lhs_start: usize,
         min_bp: u8,
     ) -> Result<Pattern, ParseError> {
         while let Some((info, right_bp)) = self.peek_infix_op() {
@@ -2727,18 +2734,20 @@ impl<'src> Parser<'src> {
             if !arithmetic
                 || info.left_bp < min_bp
                 || !matches!(
-                    lhs,
+                    lhs.folded(),
                     Pattern::Integer(..) | Pattern::Char(..) | Pattern::Float(..)
                 )
             {
                 break;
             }
             let op_span = self.current_span();
+            let anchor = self.stacktrace_span(self.pos);
             self.advance();
+            let rhs_start = self.pos;
             let rhs = self.parse_pattern_primary()?;
-            let rhs = self.parse_pattern_arithmetic(rhs, right_bp)?;
+            let rhs = self.parse_pattern_arithmetic(rhs, rhs_start, right_bp)?;
             let span = pattern_span(&lhs).merge(pattern_span(&rhs));
-            lhs = fold_pattern_arithmetic(op, &lhs, &rhs, span).ok_or_else(|| {
+            let folded = fold_pattern_arithmetic(op, &lhs, &rhs, span).ok_or_else(|| {
                 ParseError::UnexpectedToken {
                     expected: "constant expression of numbers in pattern".into(),
                     found: "operands that do not evaluate".into(),
@@ -2746,8 +2755,58 @@ impl<'src> Parser<'src> {
                     hint: None,
                 }
             })?;
+            let first = match &lhs {
+                Pattern::Arithmetic(arithmetic) => arithmetic.first,
+                _ => self.first_pattern_annotation(lhs_start),
+            };
+            lhs = Pattern::Arithmetic(Arc::new(ArithmeticPattern {
+                folded,
+                expression: Expr::BinOp(
+                    op,
+                    self.pattern_arithmetic_operand(lhs, lhs_start).into(),
+                    self.pattern_arithmetic_operand(rhs, rhs_start).into(),
+                    OperationSpan {
+                        expression: span,
+                        anchor,
+                    },
+                ),
+                first,
+            }));
         }
         Ok(lhs)
+    }
+
+    fn pattern_arithmetic_operand(&self, pattern: Pattern, start: usize) -> Expr {
+        let span = pattern_span(&pattern);
+        let start = self.first_pattern_token(start);
+        let anchor = self.stacktrace_span(start);
+        let literal = match pattern {
+            Pattern::Arithmetic(arithmetic) => return Arc::unwrap_or_clone(arithmetic).expression,
+            Pattern::Char(literal, _) => return Expr::Char(literal, span),
+            Pattern::Integer(n, _) => Expr::Integer(n, anchor),
+            Pattern::Float(f, _) => Expr::Float(f, anchor),
+            _ => unreachable!("folding only accepts numbers"),
+        };
+        let sign = match self.tokens[start].0 {
+            Token::Plus => UnaryOp::Pos,
+            Token::Minus => UnaryOp::Neg,
+            _ => return literal,
+        };
+        let at = self.stacktrace_span(start + 1);
+        let unsigned = match &self.tokens[start + 1].0 {
+            Token::Integer(n) => Expr::Integer(*n, at),
+            Token::BigInteger(n) => Expr::BigInteger(n.clone(), at),
+            Token::Float(f) => Expr::Float(*f, at),
+            _ => unreachable!("a sign in a numeric pattern precedes a number"),
+        };
+        Expr::UnaryOp(
+            sign,
+            Box::new(unsigned),
+            OperationSpan {
+                expression: span,
+                anchor,
+            },
+        )
     }
 
     fn parse_pattern_primary(&mut self) -> Result<Pattern, ParseError> {
@@ -4549,6 +4608,7 @@ fn expr_span(expr: &Expr) -> Span {
 
 pub fn pattern_span(pat: &Pattern) -> Span {
     match pat {
+        Pattern::Arithmetic(arithmetic) => arithmetic.expression.span(),
         Pattern::Wildcard(s)
         | Pattern::Variable(_, s)
         | Pattern::Integer(_, s)
@@ -4595,7 +4655,7 @@ fn fold_pattern_arithmetic(op: BinOp, lhs: &Pattern, rhs: &Pattern, span: Span) 
             Some(Pattern::Integer(value, span))
         }
         _ => {
-            let number = |p: &Pattern| match p {
+            let number = |p: &Pattern| match p.folded() {
                 Pattern::Float(f, _) => Some(*f),
                 _ => p.small_integer().map(|n| n as f64),
             };
@@ -5963,9 +6023,9 @@ Example "name" \_test, 1.0.
             .iter()
             .map(|c| &c.patterns[0])
             .collect();
-        assert!(matches!(patterns[0], Pattern::Integer(16, _)));
-        assert!(matches!(patterns[1], Pattern::Integer(7, _)));
-        assert!(matches!(patterns[2], Pattern::Integer(-2, _)));
+        assert!(matches!(patterns[0].folded(), Pattern::Integer(16, _)));
+        assert!(matches!(patterns[1].folded(), Pattern::Integer(7, _)));
+        assert!(matches!(patterns[2].folded(), Pattern::Integer(-2, _)));
         assert!(
             matches!(&module.functions[1].clauses[0].patterns[0], Pattern::Binary(segments, _) if segments.len() == 2)
         );

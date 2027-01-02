@@ -561,6 +561,7 @@ fn check_pattern(
         | ast::Pattern::Char(_, _)
         | ast::Pattern::BigInteger(_, _)
         | ast::Pattern::Float(_, _)
+        | ast::Pattern::Arithmetic(..)
         | ast::Pattern::Atom(_, _)
         | ast::Pattern::String(_, _)
         | ast::Pattern::Nil(_) => {}

@@ -1,4 +1,5 @@
-//! Each expected term is the output of fast_xml's own `fxml_gen_pt`, at the
+//! Unless otherwise noted, each expected term is the output of fast_xml's own
+//! `fxml_gen_pt`, at the
 //! commit pinned in `scripts/otp-coverage/corpus.txt`, for the same source
 //! under OTP 29, written in `literal_form`'s notation.
 
@@ -664,5 +665,52 @@ fn fast_xml_signed_numbers_match_otp_29() {
         "{tree,prefix_expr,{attr,{10,11},[],none},{prefix_expr,{tree,operator,{attr,{10,11},[],none},-},{integer,{10,12},1}}},{var,{10,16},Subject}}},",
         "{tree,binary,{attr,{10,31},[],none},[{tree,binary_field,{attr,{10,33},[],none},{binary_field,{tree,size_qualifier,{attr,0,[],none},{size_qualifier,",
         "{tree,prefix_expr,{attr,{10,33},[],none},{prefix_expr,{tree,operator,{attr,{10,33},[],none},-},{integer,{10,34},1}}},{integer,{10,36},8}}},[]}}]}]"
+    ));
+}
+
+#[test]
+fn fast_xml_arithmetic_patterns_match_otp_29() {
+    let source = concat!(
+        "-module(fxml_arithmetic_probe).\n",
+        "-compile({parse_transform, fxml_gen_pt}).\n",
+        "-define(ONE, 1).\n",
+        "quoted() -> ast__mark_(fun(1 + 2) -> three end).\n",
+        "nested() -> ast__mark_(fun({(2 * (3 + 4) - 5 - 1), -$a + 1.5, ?ONE + ?ONE}) -> ok end).\n",
+        "case_pattern(X) -> ast__mark_(case X of (1 bsl 4) -> ok end).\n",
+        "binary() -> ast__mark_(fun(<<(?ONE + 2):8/integer>>) -> ok end).\n",
+    );
+    let mut preproc = Preprocessor::new(source, Path::new("fxml_arithmetic_probe.erl"));
+    let tokens = preproc.process(Lexer::lex_all(source).unwrap()).unwrap();
+    let combined = preproc.take_combined_source();
+    let mut parser = Parser::with_preprocessed(&combined, tokens, Default::default());
+    let result = parser.parse_module();
+    assert!(result.errors.is_empty(), "{:?}", result.errors);
+    let mut module = result.module;
+    parser.apply_parse_transforms(&mut module, &|_, _| false);
+    let quote = |i: usize| literal_form(&module.functions[i].clauses[0].body[0], &parser);
+    // OTP 29 epp (column annotations enabled), then erl_syntax_lib:map/2.
+    assert_eq!(quote(0), concat!(
+        "{tree,fun_expr,{attr,{4,24},[],none},[{tree,clause,{attr,{4,27},[],none},{clause,[",
+        "{tree,infix_expr,{attr,{4,30},[],none},{infix_expr,{tree,operator,{attr,{4,30},[],none},+},{integer,{4,28},1},{integer,{4,32},2}}}],none,[{atom,{4,38},three}]}}]}"
+    ));
+    assert_eq!(quote(1), concat!(
+        "{tree,fun_expr,{attr,{5,24},[],none},[{tree,clause,{attr,{5,27},[],none},{clause,[{tree,tuple,{attr,{5,28},[],none},[",
+        "{tree,infix_expr,{attr,{5,46},[],none},{infix_expr,{tree,operator,{attr,{5,46},[],none},-},",
+        "{tree,infix_expr,{attr,{5,42},[],none},{infix_expr,{tree,operator,{attr,{5,42},[],none},-},",
+        "{tree,infix_expr,{attr,{5,32},[],none},{infix_expr,{tree,operator,{attr,{5,32},[],none},*},{integer,{5,30},2},",
+        "{tree,infix_expr,{attr,{5,37},[],none},{infix_expr,{tree,operator,{attr,{5,37},[],none},+},{integer,{5,35},3},{integer,{5,39},4}}}}},{integer,{5,44},5}}},{integer,{5,48},1}}},",
+        "{tree,infix_expr,{attr,{5,56},[],none},{infix_expr,{tree,operator,{attr,{5,56},[],none},+},",
+        "{tree,prefix_expr,{attr,{5,52},[],none},{prefix_expr,{tree,operator,{attr,{5,52},[],none},-},{char,{5,53},97}}},{float,{5,58},1.5}}},",
+        "{tree,infix_expr,{attr,{5,68},[],none},{infix_expr,{tree,operator,{attr,{5,68},[],none},+},{integer,{5,64},1},{integer,{5,71},1}}}]}],none,[{atom,{5,80},ok}]}}]}"
+    ));
+    assert_eq!(quote(2), concat!(
+        "{tree,case_expr,{attr,{6,31},[],none},{case_expr,{var,{6,36},X},[{tree,clause,{attr,{6,42},[],none},{clause,[",
+        "{tree,infix_expr,{attr,{6,44},[],none},{infix_expr,{tree,operator,{attr,{6,44},[],none},bsl},{integer,{6,42},1},{integer,{6,48},4}}}],none,[{atom,{6,54},ok}]}}]}}"
+    ));
+    assert_eq!(quote(3), concat!(
+        "{tree,fun_expr,{attr,{7,24},[],none},[{tree,clause,{attr,{7,27},[],none},{clause,[{tree,binary,{attr,{7,28},[],none},[",
+        "{tree,binary_field,{attr,{7,32},[],none},{binary_field,{tree,size_qualifier,{attr,0,[],none},{size_qualifier,",
+        "{tree,infix_expr,{attr,{7,36},[],none},{infix_expr,{tree,operator,{attr,{7,36},[],none},+},{integer,{7,32},1},{integer,{7,38},2}}},{integer,{7,41},8}}},",
+        "[{tree,atom,{attr,{7,32},[],none},integer}]}}]}],none,[{atom,{7,57},ok}]}}]}"
     ));
 }
