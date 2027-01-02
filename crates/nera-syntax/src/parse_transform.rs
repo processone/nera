@@ -16,6 +16,7 @@ use crate::ast::{
     AfterClause, AtomId, CallTarget, CaseClause, Expr, FunRefTarget, FunctionClause, Guard,
     LcQualifier, MaybeExpr, Module, OperationSpan, Pattern,
 };
+use crate::preproc::PreprocessedTokens;
 use crate::span::Span;
 
 mod match_spec;
@@ -24,32 +25,31 @@ mod match_spec;
 /// `vararg` transform gives a generated fun.
 const VARARG_MAX_ARITY: usize = 20;
 
-/// Apply each known transform the module declares, in declaration order.
+/// Apply each known transform the module declares, in declaration order except
+/// for `fxml_gen_pt`, which goes first.
 /// `written` gives the text of the call whose function name has that span;
+/// `respelled` gives the module's tokens, each with a span of its own;
 /// `is_auto_import` is OTP's `erl_internal:bif/2`.
 pub(crate) fn apply(
     module: &mut Module,
     interner: &mut DefaultStringInterner,
     written: &dyn Fn(Span) -> Option<String>,
-    source: &str,
+    respelled: &dyn Fn() -> (String, PreprocessedTokens),
     location: &dyn Fn(Span) -> (usize, usize),
     is_auto_import: &dyn Fn(&str, u32) -> bool,
     native_types: bool,
 ) {
+    // Quotes find their marker by its order in the module as it was written, so
+    // they go in before another transform can move one.
+    if module
+        .parse_transforms
+        .iter()
+        .any(|&transform| resolve(interner, transform) == Some("fxml_gen_pt"))
+    {
+        fxml::apply(module, interner, respelled(), location);
+    }
     for transform in module.parse_transforms.clone() {
         match resolve(interner, transform) {
-            Some("fxml_gen_pt") => {
-                let marker = intern(interner, "ast__mark_");
-                walk_module(
-                    &mut fxml::Fxml {
-                        atoms: interner,
-                        source,
-                        location,
-                        marker,
-                    },
-                    module,
-                );
-            }
             Some("ejabberd_sql_pt") => {
                 let marker = intern(interner, "sql__mark_");
                 let insert_marker = intern(interner, "sql_insert__mark_");

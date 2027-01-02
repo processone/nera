@@ -714,3 +714,41 @@ fn fast_xml_arithmetic_patterns_match_otp_29() {
         "[{tree,atom,{attr,{7,32},[],none},integer}]}}]}],none,[{atom,{7,57},ok}]}}]}"
     ));
 }
+
+/// epp moves a macro's body to the macro name at each use.
+#[test]
+fn fast_xml_macro_bodies_match_otp_29() {
+    let source = concat!(
+        "-module(fxml_bodies_probe).\n",
+        "-compile({parse_transform, fxml_gen_pt}).\n",
+        "-define(AST(E), ast__mark_(E)).\n",
+        "-define(ATOM, 'an atom').\n",
+        "-define(INT, 97).\n",
+        "-define(FLOAT, 1.5).\n",
+        "-define(STR, \"ab\").\n",
+        "-define(VAR, Value).\n",
+        "-define(TAGGED(X), {tagged, X, [1, Rest]}).\n",
+        "-export([forms/0]).\n",
+        "forms() ->\n",
+        "    [?AST({?ATOM, ?INT, ?FLOAT, ?STR, ?VAR, -?INT}), ?AST(?INT),\n",
+        "     ?AST(?TAGGED({x, ?INT})),\n",
+        "     ?AST(fun(?VAR, ?INT, ?STR) -> ?ATOM(?FLOAT) end),\n",
+        "     ?AST(M#{?ATOM := ?INT}), ?AST(?INT)].\n",
+    );
+    let mut preproc = Preprocessor::new(source, Path::new("fxml_bodies_probe.erl"));
+    let tokens = preproc.process(Lexer::lex_all(source).unwrap()).unwrap();
+    let combined = preproc.take_combined_source();
+    let mut parser = Parser::with_preprocessed(&combined, tokens, Default::default());
+    let result = parser.parse_module();
+    assert!(result.errors.is_empty(), "{:?}", result.errors);
+    let mut module = result.module;
+    parser.apply_parse_transforms(&mut module, &|_, _| false);
+    assert_eq!(literal_form(&module.functions[0].clauses[0].body[0], &parser), concat!(
+        "[{tree,tuple,{attr,{12,11},[],none},[{atom,{12,13},an atom},{integer,{12,20},97},{float,{12,26},1.5},{string,{12,34},[97,98]},{var,{12,40},Value},{tree,prefix_expr,{attr,{12,45},[],none},{prefix_expr,{tree,operator,{attr,{12,45},[],none},-},{integer,{12,47},97}}}]},",
+        "{integer,{12,60},97},",
+        "{tree,tuple,{attr,{13,12},[],none},[{atom,{13,12},tagged},{tree,tuple,{attr,{13,19},[],none},[{atom,{13,20},x},{integer,{13,24},97}]},{tree,list,{attr,{13,27},[],none},{list,[{integer,{13,27},1},{var,{13,27},Rest}],none}}]},",
+        "{tree,fun_expr,{attr,{14,11},[],none},[{tree,clause,{attr,{14,14},[],none},{clause,[{var,{14,16},Value},{integer,{14,22},97},{string,{14,28},[97,98]}],none,[{tree,application,{attr,{14,37},[],none},{application,{atom,{14,37},an atom},[{float,{14,43},1.5}]}}]}}]},",
+        "{tree,map_expr,{attr,{15,12},[],none},{map_expr,{var,{15,11},M},[{tree,map_field_exact,{attr,{15,20},[],none},{map_field_exact,{atom,{15,15},an atom},{integer,{15,24},97}}}]}},",
+        "{integer,{15,37},97}]"
+    ));
+}

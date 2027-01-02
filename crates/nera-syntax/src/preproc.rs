@@ -243,6 +243,27 @@ impl ExpansionSpans {
         self.tokens[index].spelling
     }
 
+    /// Write a token's text at the end of `source`, at an offset no other token
+    /// has, and record where the token comes from.
+    pub(crate) fn spell(
+        &mut self,
+        source: &mut String,
+        text: &str,
+        origin: Span,
+        spelling: Option<Span>,
+    ) -> Span {
+        source.push(' ');
+        let start = source.len();
+        source.push_str(text);
+        let token = Span::new(start, source.len());
+        self.tokens.push(ExpansionSpan {
+            token,
+            origin,
+            spelling,
+        });
+        token
+    }
+
     pub(crate) fn alias_call_span(&self, open: Span, close: Span) -> Option<Span> {
         let source = self.call_aliases.get(&open.start)?;
         (close.start >= open.end && close.end <= source.end)
@@ -1528,16 +1549,8 @@ impl<'src> Preprocessor<'src> {
     fn append_expansion(&mut self, text: &str, invocation: Span, spelling: Option<Span>) -> Span {
         let invocation = self.expansions.origin(invocation);
         // The parser needs the expansion spelling, but reports errors at its use.
-        self.combined_source.push(' ');
-        let start = self.combined_source.len();
-        self.combined_source.push_str(text);
-        let span = Span::new(start, self.combined_source.len());
-        self.expansions.tokens.push(ExpansionSpan {
-            token: span,
-            origin: invocation,
-            spelling,
-        });
-        span
+        self.expansions
+            .spell(&mut self.combined_source, text, invocation, spelling)
     }
 
     fn copy_foreign_tokens(&mut self, body: &mut [(Token, Span)], source: &str, invocation: Span) {

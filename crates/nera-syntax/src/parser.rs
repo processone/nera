@@ -426,11 +426,12 @@ impl<'src> Parser<'src> {
         let (source, tokens, expansions) = (self.source, &self.tokens, self.expansions.as_deref());
         let written = |name: Span| written_call(source, expansions, tokens, name);
         let location = |span| transform_location(source, &self.segments, expansions, span);
+        let respelled = || respelled(source, expansions, tokens, &self.stacktrace_sites);
         crate::parse_transform::apply(
             module,
             &mut self.interner,
             &written,
-            source,
+            &respelled,
             &location,
             is_auto_import,
             false,
@@ -447,11 +448,12 @@ impl<'src> Parser<'src> {
         let (source, tokens, expansions) = (self.source, &self.tokens, self.expansions.as_deref());
         let written = |name| written_call(source, expansions, tokens, name);
         let location = |span| transform_location(source, &self.segments, expansions, span);
+        let respelled = || respelled(source, expansions, tokens, &self.stacktrace_sites);
         crate::parse_transform::apply(
             module,
             &mut self.interner,
             &written,
-            source,
+            &respelled,
             &location,
             is_auto_import,
             true,
@@ -532,6 +534,42 @@ impl<'src> Parser<'src> {
         let sym = DefaultSymbol::try_from_usize(id.0 as usize)?;
         self.interner.resolve(sym)
     }
+}
+
+/// The preprocessed tokens spelled again after `source`, in order. A macro's
+/// body tokens carry their definition's span at every use; here each token has a
+/// span of its own, whose origin is the position epp gives it.
+fn respelled(
+    source: &str,
+    expansions: Option<&crate::preproc::ExpansionSpans>,
+    tokens: &[(Token, Span)],
+    sites: &[(usize, Span)],
+) -> (String, crate::preproc::PreprocessedTokens) {
+    let mut text = source.to_owned();
+    let mut expansions = expansions.cloned().unwrap_or_default();
+    let tokens = tokens
+        .iter()
+        .enumerate()
+        .map(|(index, (token, span))| {
+            let spelling = expansions.spelling(*span).unwrap_or(*span);
+            let spelling = match token {
+                // `?LINE` and `?OTP_RELEASE` are not spelled as their value.
+                Token::Integer(value) => value.to_string(),
+                _ => source[spelling.start..spelling.end].to_owned(),
+            };
+            let origin = crate::preproc::stacktrace_site(sites, index)
+                .unwrap_or_else(|| expansions.origin(*span));
+            let span = expansions.spell(&mut text, &spelling, origin, None);
+            (token.clone(), span)
+        })
+        .collect();
+    let processed = crate::preproc::PreprocessedTokens {
+        tokens,
+        expansions,
+        stacktrace_sites: Vec::new(),
+        segments: Vec::new(),
+    };
+    (text, processed)
 }
 
 /// The text of the call whose function name is the token at `name`, through

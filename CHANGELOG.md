@@ -71,12 +71,18 @@ remain at version 0.1.2. The earlier `v0.1.2-experimental` prerelease is separat
   OTP 29 quotes it: a `prefix_expr` tree for the sign over the unsigned number
   at its own position. Before, the sign was folded into a single
   `{integer, Position, -1}` leaf. Outside quotation, signed numbers still
-  compile as constants. A sign written before a macro that expands to a
-  number, as in `-?ONE`, still quotes as the folded leaf.
+  compile as constants.
 - Arithmetic patterns such as `fun(1 + 2) -> three end` inside fast_xml's
   `?AST` markers now quote the operator and its operands at their own
   positions, as in OTP 29. Outside quotation, these patterns still match
   the computed constant.
+- Inside the `?AST` markers of fast_xml's `fxml_gen_pt` parse transform, code
+  that comes from a macro's body, as in `?AST(?N)`, is now quoted at the
+  position OTP 29 gives it: the macro's name where it is used. Before, the
+  body of a macro defined in the same file was quoted at its `-define` line, a
+  sign before a macro, as in `-?ONE`, was folded into the number, and some
+  markers mixing written code and macros, such as
+  `?AST(M#{key := ?VALUE})`, stayed an unquoted `ast__mark_/1` call.
 - Inside the `?AST` markers of fast_xml's `fxml_gen_pt` parse transform, map
   patterns such as `#{name := N}` and string prefix patterns such as
   `"xmlns:" ++ Prefix` are now quoted as OTP 29 quotes them. Before, a marker

@@ -1,37 +1,126 @@
-use super::{intern, operator_name, resolve, Rewrite};
+use super::{intern, operator_name, resolve, walk, walk_module, Rewrite};
 use crate::ast::{
-    AtomId, CallTarget, CatchClass, CharLiteral, Expr, FunRefTarget, Guard, Pattern, TupleStep,
-    UnaryOp,
+    AtomId, CallTarget, CatchClass, CharLiteral, Expr, FunRefTarget, Guard, Module, Pattern,
+    TupleStep, UnaryOp,
 };
 use crate::lexer::Lexer;
 use crate::parser::pattern_span;
 use crate::parser::Parser;
+use crate::preproc::{ExpansionSpans, PreprocessedTokens};
 use crate::span::Span;
 use crate::token::Token;
 use string_interner::DefaultStringInterner;
 
-pub(super) struct Fxml<'a> {
-    pub atoms: &'a mut DefaultStringInterner,
-    pub source: &'a str,
-    pub location: &'a dyn Fn(Span) -> (usize, usize),
-    pub marker: AtomId,
+/// Replace each `ast__mark_/1` call by its quoted argument.
+///
+/// The module's own tree cannot tell two uses of a macro apart: both hold the
+/// spans of the macro's definition. So quote a second tree, parsed from the
+/// respelled tokens, and put its quotes in the module in the order of the walk.
+pub(super) fn apply(
+    module: &mut Module,
+    atoms: &mut DefaultStringInterner,
+    (source, tokens): (String, PreprocessedTokens),
+    location: &dyn Fn(Span) -> (usize, usize),
+) {
+    let marker = intern(atoms, "ast__mark_");
+    let origins = tokens.expansions.clone();
+    let mut parser = Parser::with_preprocessed(&source, tokens, std::mem::take(atoms));
+    let mut respelled = parser.parse_module().module;
+    *atoms = parser.into_interner();
+    let mut markers = Markers {
+        fxml: Fxml {
+            atoms,
+            source: &source,
+            location: &|span| location(origins.origin(span)),
+        },
+        origins: &origins,
+        marker,
+        quotes: Vec::new(),
+    };
+    walk_module(&mut markers, &mut respelled);
+    let quotes = markers.quotes.into_iter();
+    walk_module(&mut Replace { marker, quotes }, module);
 }
 
-impl Rewrite for Fxml<'_> {
+fn marker_argument(expr: &Expr, marker: AtomId) -> Option<&Expr> {
+    match expr {
+        Expr::Call(CallTarget::Local(name, _), args, _) if *name == marker => match &args[..] {
+            [argument] => Some(argument),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// Collects the quote of each marker, or `None` for one that cannot be quoted
+/// and whose argument is walked instead.
+struct Markers<'a> {
+    fxml: Fxml<'a>,
+    origins: &'a ExpansionSpans,
+    marker: AtomId,
+    quotes: Vec<Option<Expr>>,
+}
+
+impl Rewrite for Markers<'_> {
     fn rewrite(&mut self, expr: &mut Expr) -> bool {
-        let Expr::Call(CallTarget::Local(name, _), args, _) = expr else {
+        let Some(argument) = marker_argument(expr, self.marker) else {
             return false;
         };
-        if *name != self.marker || args.len() != 1 {
+        let mut quoted = self.fxml.expression(argument);
+        if let Some(quoted) = &mut quoted {
+            walk(&mut Relocate(self.origins), quoted);
+        }
+        let done = quoted.is_some();
+        self.quotes.push(quoted);
+        done
+    }
+}
+
+struct Replace<I> {
+    marker: AtomId,
+    quotes: I,
+}
+
+impl<I: Iterator<Item = Option<Expr>>> Rewrite for Replace<I> {
+    fn rewrite(&mut self, expr: &mut Expr) -> bool {
+        if marker_argument(expr, self.marker).is_none() {
             return false;
         }
-        if let Some(quoted) = self.expression(&args[0]) {
-            *expr = quoted;
-            true
-        } else {
-            false
+        let Some(quoted) = self.quotes.next().flatten() else {
+            return false;
+        };
+        *expr = quoted;
+        true
+    }
+}
+
+/// Moves a quoted term's spans from the respelled text back to the module.
+struct Relocate<'a>(&'a ExpansionSpans);
+
+impl Rewrite for Relocate<'_> {
+    fn rewrite(&mut self, expr: &mut Expr) -> bool {
+        match expr {
+            Expr::Integer(_, span)
+            | Expr::BigInteger(_, span)
+            | Expr::Float(_, span)
+            | Expr::Atom(_, span)
+            | Expr::String(_, span)
+            | Expr::Nil(span)
+            | Expr::Tuple(_, span)
+            | Expr::Cons(_, _, span) => {
+                *span = self.0.origin(*span);
+                false
+            }
+            // Antiquoted code has spans in its own text.
+            _ => true,
         }
     }
+}
+
+struct Fxml<'a> {
+    atoms: &'a mut DefaultStringInterner,
+    source: &'a str,
+    location: &'a dyn Fn(Span) -> (usize, usize),
 }
 
 impl Fxml<'_> {
@@ -390,9 +479,8 @@ impl Fxml<'_> {
     // erl_parse keeps each sign written before a number as a prefix operator
     // over the unsigned number, but the parser folds the signs into the
     // literal's value and widens its span over them. Read them back from that
-    // span. A span that holds anything else, as when a written sign and a
-    // macro's number sit apart in the preprocessed source, gives None and the
-    // folded leaf.
+    // span. A span that holds anything else, such as `?FUNCTION_ARITY`, gives
+    // None and the folded leaf.
     fn signed_number(&mut self, literal: &Expr, kind: &str) -> Option<Expr> {
         let span = literal.span();
         let absolute = |at: Span| Span::new(span.start + at.start, span.start + at.end);
