@@ -52,6 +52,11 @@ remain at version 0.1.2. The earlier `v0.1.2-experimental` prerelease is separat
   moment later, so a connect in between was taken into its queue and then
   reset: it answered `{error, econnreset}`, or connected and then read the
   reset.
+- Patterns accept a number under several signs or a sign before parentheses,
+  such as `f(- -1)`, `f(-(2))` and `-(2) = X`, and match 1 and -2 as in
+  OTP 29. They used to be syntax errors. Binary segments accept a minus before
+  any value, as in `<<-(2):8/signed>>` and `<<-X:8>>`, where only a number
+  could follow it.
 - List-prefix patterns such as `[$a] ++ Rest` now compile and bind the
   remaining tail, as in OTP 29. Prefixes can be empty or contain integer and
   character literals, and can end in a string. Before, a bracketed prefix

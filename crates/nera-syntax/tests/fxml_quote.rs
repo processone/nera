@@ -752,3 +752,45 @@ fn fast_xml_macro_bodies_match_otp_29() {
         "{integer,{15,37},97}]"
     ));
 }
+
+#[test]
+fn fast_xml_signed_patterns_match_otp_29() {
+    let source = concat!(
+        "-module(fxml_signed_patterns_probe).\n",
+        "-compile({parse_transform, fxml_gen_pt}).\n",
+        "clauses(X) -> ast__mark_(case X of - -1 -> a; -(2) -> b; -(1 + 2) -> c; - -1 * -(3) -> d end).\n",
+        "binary() -> ast__mark_(fun(<<-(2):8, -(1 + 2):8>>) -> ok end).\n",
+        "match(X) -> ast__mark_(-(2) = X).\n",
+    );
+    let mut parser = Parser::new(source);
+    let result = parser.parse_module();
+    assert!(result.errors.is_empty(), "{:?}", result.errors);
+    let mut module = result.module;
+    parser.apply_parse_transforms(&mut module, &|_, _| false);
+    let quote = |i: usize| literal_form(&module.functions[i].clauses[0].body[0], &parser);
+    // OTP 29 epp (column annotations enabled), then erl_syntax_lib:map/2.
+    assert_eq!(quote(0), concat!(
+        "{tree,case_expr,{attr,{3,26},[],none},{case_expr,{var,{3,31},X},[",
+        "{tree,clause,{attr,{3,36},[],none},{clause,[",
+        "{tree,prefix_expr,{attr,{3,36},[],none},{prefix_expr,{tree,operator,{attr,{3,36},[],none},-},",
+        "{tree,prefix_expr,{attr,{3,38},[],none},{prefix_expr,{tree,operator,{attr,{3,38},[],none},-},{integer,{3,39},1}}}}}],none,[{atom,{3,44},a}]}},",
+        "{tree,clause,{attr,{3,47},[],none},{clause,[",
+        "{tree,prefix_expr,{attr,{3,47},[],none},{prefix_expr,{tree,operator,{attr,{3,47},[],none},-},{integer,{3,49},2}}}],none,[{atom,{3,55},b}]}},",
+        "{tree,clause,{attr,{3,58},[],none},{clause,[",
+        "{tree,prefix_expr,{attr,{3,58},[],none},{prefix_expr,{tree,operator,{attr,{3,58},[],none},-},{tree,infix_expr,{attr,{3,62},[],none},{infix_expr,{tree,operator,{attr,{3,62},[],none},+},{integer,{3,60},1},{integer,{3,64},2}}}}}],none,[{atom,{3,70},c}]}},",
+        "{tree,clause,{attr,{3,73},[],none},{clause,[{tree,infix_expr,{attr,{3,78},[],none},{infix_expr,{tree,operator,{attr,{3,78},[],none},*},",
+        "{tree,prefix_expr,{attr,{3,73},[],none},{prefix_expr,{tree,operator,{attr,{3,73},[],none},-},",
+        "{tree,prefix_expr,{attr,{3,75},[],none},{prefix_expr,{tree,operator,{attr,{3,75},[],none},-},{integer,{3,76},1}}}}},",
+        "{tree,prefix_expr,{attr,{3,80},[],none},{prefix_expr,{tree,operator,{attr,{3,80},[],none},-},{integer,{3,82},3}}}}}],none,[{atom,{3,88},d}]}}]}}"
+    ));
+    assert_eq!(quote(1), concat!(
+        "{tree,fun_expr,{attr,{4,24},[],none},[",
+        "{tree,clause,{attr,{4,27},[],none},{clause,[{tree,binary,{attr,{4,28},[],none},[{tree,binary_field,{attr,{4,30},[],none},{binary_field,{tree,size_qualifier,{attr,0,[],none},{size_qualifier,",
+        "{tree,prefix_expr,{attr,{4,30},[],none},{prefix_expr,{tree,operator,{attr,{4,30},[],none},-},{integer,{4,32},2}}},{integer,{4,35},8}}},[]}},{tree,binary_field,{attr,{4,38},[],none},{binary_field,{tree,size_qualifier,{attr,0,[],none},{size_qualifier,",
+        "{tree,prefix_expr,{attr,{4,38},[],none},{prefix_expr,{tree,operator,{attr,{4,38},[],none},-},{tree,infix_expr,{attr,{4,42},[],none},{infix_expr,{tree,operator,{attr,{4,42},[],none},+},{integer,{4,40},1},{integer,{4,44},2}}}}},{integer,{4,47},8}}},[]}}]}],none,[{atom,{4,55},ok}]}}]}"
+    ));
+    assert_eq!(quote(2), concat!(
+        "{tree,match_expr,{attr,{5,24},[],none},{match_expr,",
+        "{tree,prefix_expr,{attr,{5,24},[],none},{prefix_expr,{tree,operator,{attr,{5,24},[],none},-},{integer,{5,26},2}}},{var,{5,31},X}}}"
+    ));
+}

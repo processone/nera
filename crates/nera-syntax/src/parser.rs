@@ -1705,7 +1705,7 @@ impl<'src> Parser<'src> {
                 }
             }
             let operand = self.parse_expr_bp(14)?; // high bp for unary
-            let span = span_start.merge(expr_span(&operand));
+            let span = span_start.merge(self.prev_span());
             return Ok(Expr::UnaryOp(
                 UnaryOp::Neg,
                 Box::new(operand),
@@ -2825,26 +2825,43 @@ impl<'src> Parser<'src> {
             Pattern::Float(f, _) => Expr::Float(f, anchor),
             _ => unreachable!("folding only accepts numbers"),
         };
-        let sign = match self.tokens[start].0 {
-            Token::Plus => UnaryOp::Pos,
-            Token::Minus => UnaryOp::Neg,
-            _ => return literal,
+        if self.sign_at(start).is_none() {
+            return literal;
+        }
+        let mut signs = Vec::new();
+        let mut token = start;
+        let unsigned = loop {
+            let at = self.stacktrace_span(token);
+            match &self.tokens[token].0 {
+                Token::LParen => {}
+                Token::Integer(n) => break Expr::Integer(*n, at),
+                Token::BigInteger(n) => break Expr::BigInteger(n.clone(), at),
+                Token::Float(f) => break Expr::Float(*f, at),
+                Token::MacroFunctionArity => {
+                    let arity = self.current_function_arity.unwrap_or_default();
+                    break Expr::Integer(arity.into(), at);
+                }
+                _ => signs.push((
+                    self.sign_at(token)
+                        .expect("a number follows signs and parentheses"),
+                    at,
+                )),
+            }
+            token += 1;
         };
-        let at = self.stacktrace_span(start + 1);
-        let unsigned = match &self.tokens[start + 1].0 {
-            Token::Integer(n) => Expr::Integer(*n, at),
-            Token::BigInteger(n) => Expr::BigInteger(n.clone(), at),
-            Token::Float(f) => Expr::Float(*f, at),
-            _ => unreachable!("a sign in a numeric pattern precedes a number"),
-        };
-        Expr::UnaryOp(
-            sign,
-            Box::new(unsigned),
-            OperationSpan {
-                expression: span,
-                anchor,
-            },
-        )
+        signs
+            .into_iter()
+            .rev()
+            .fold(unsigned, |operand, (op, anchor)| {
+                Expr::UnaryOp(
+                    op,
+                    Box::new(operand),
+                    OperationSpan {
+                        expression: span,
+                        anchor,
+                    },
+                )
+            })
     }
 
     fn parse_pattern_primary(&mut self) -> Result<Pattern, ParseError> {
@@ -2950,53 +2967,7 @@ impl<'src> Parser<'src> {
                 }
                 Ok(Pattern::String(content, span.merge(self.prev_span())))
             }
-            Token::Plus | Token::Minus => {
-                // Signed numeric literal pattern.
-                let negative = tok == Token::Minus;
-                let anchor = self.stacktrace_span(self.pos);
-                self.advance();
-                if let Some(&(Token::Char(codepoint), char_span)) = self.peek_token() {
-                    let op = if negative { UnaryOp::Neg } else { UnaryOp::Pos };
-                    let literal = self.char_literal(codepoint, Some((op, anchor)));
-                    self.advance();
-                    Ok(Pattern::Char(literal, span.merge(char_span)))
-                } else if let Some((Token::Integer(n), int_span)) = self.peek_token() {
-                    let n = *n;
-                    let int_span = *int_span;
-                    self.advance();
-                    Ok(Pattern::Integer(
-                        if negative { -n } else { n },
-                        span.merge(int_span),
-                    ))
-                } else if let Some((Token::BigInteger(value), int_span)) = self.peek_token() {
-                    let value = if negative {
-                        format!("-{value}")
-                    } else {
-                        value.clone()
-                    };
-                    let span = span.merge(*int_span);
-                    self.advance();
-                    Ok(match value.parse::<i64>() {
-                        Ok(n) => Pattern::Integer(n, span),
-                        Err(_) => Pattern::BigInteger(value, span),
-                    })
-                } else if let Some((Token::Float(f), f_span)) = self.peek_token() {
-                    let f = *f;
-                    let f_span = *f_span;
-                    self.advance();
-                    Ok(Pattern::Float(
-                        if negative { -f } else { f },
-                        span.merge(f_span),
-                    ))
-                } else {
-                    Err(ParseError::UnexpectedToken {
-                        expected: format!("number after {} in pattern", tok.description()),
-                        found: self.current_description(),
-                        span,
-                        hint: None,
-                    })
-                }
-            }
+            Token::Plus | Token::Minus => self.parse_signed_pattern(),
             Token::LBrace => {
                 self.advance();
                 let elems = self.parse_pattern_list()?;
@@ -3094,6 +3065,62 @@ impl<'src> Parser<'src> {
                 span,
                 hint: None,
             }),
+        }
+    }
+
+    /// Parse a number under one or more signs: `-1`, `- -1`, `-(2)`.
+    fn parse_signed_pattern(&mut self) -> Result<Pattern, ParseError> {
+        let start = self.pos;
+        let mut signs = Vec::new();
+        while let Some(op) = self.sign_at(self.pos) {
+            signs.push((op, self.current_span(), self.stacktrace_span(self.pos)));
+            self.advance();
+        }
+        let found = if self.check(&Token::LParen) {
+            "a parenthesized pattern that is not a number".into()
+        } else {
+            self.current_description()
+        };
+        let operand = match self.peek_token() {
+            Some((
+                Token::Integer(_)
+                | Token::Char(_)
+                | Token::BigInteger(_)
+                | Token::Float(_)
+                | Token::MacroFunctionArity
+                | Token::LParen,
+                _,
+            )) => Some(self.parse_pattern_primary()?),
+            _ => None,
+        };
+        let end = self.prev_span();
+        operand
+            .and_then(|operand| {
+                signs
+                    .into_iter()
+                    .rev()
+                    .try_fold(operand, |operand, (op, span, anchor)| {
+                        signed_pattern(op, operand, span.merge(end), anchor)
+                    })
+            })
+            .ok_or_else(|| self.unsigned_pattern_error(start, found))
+    }
+
+    fn sign_at(&self, token: usize) -> Option<UnaryOp> {
+        match self.tokens.get(token)? {
+            (Token::Plus, _) => Some(UnaryOp::Pos),
+            (Token::Minus, _) => Some(UnaryOp::Neg),
+            _ => None,
+        }
+    }
+
+    fn unsigned_pattern_error(&self, sign: usize, found: String) -> ParseError {
+        let (token, span) = &self.tokens[sign];
+        ParseError::UnexpectedToken {
+            expected: format!("number after {} in pattern", token.description()),
+            found,
+            span: *span,
+            hint: None,
         }
     }
 
@@ -3314,12 +3341,12 @@ impl<'src> Parser<'src> {
                 let rhs_pat = self.expr_to_pattern(*rhs_expr, err_span)?;
                 Ok(Pattern::Match(lhs_pat, Box::new(rhs_pat), span.expression))
             }
-            _ => Err(ParseError::UnexpectedToken {
-                expected: "pattern".into(),
-                found: "complex expression".into(),
-                span: err_span,
-                hint: None,
-            }),
+            Expr::UnaryOp(op @ (UnaryOp::Pos | UnaryOp::Neg), operand, span) => {
+                let operand = self.expr_to_pattern(*operand, err_span)?;
+                signed_pattern(op, operand, span.expression, span.anchor)
+                    .ok_or_else(|| complex_pattern_error(err_span))
+            }
+            _ => Err(complex_pattern_error(err_span)),
         }
     }
 
@@ -3467,12 +3494,15 @@ impl<'src> Parser<'src> {
                 self.advance();
                 Expr::Float(-f, neg_start.merge(f_span))
             } else {
-                return Err(ParseError::UnexpectedToken {
-                    expected: "numeric literal after '-' in binary segment".into(),
-                    found: self.current_description(),
-                    span: self.current_span(),
-                    hint: None,
-                });
+                let operand = self.parse_primary()?;
+                Expr::UnaryOp(
+                    UnaryOp::Neg,
+                    Box::new(operand),
+                    OperationSpan {
+                        expression: neg_start.merge(self.prev_span()),
+                        anchor,
+                    },
+                )
             }
         } else {
             self.parse_primary()?
@@ -3496,6 +3526,12 @@ impl<'src> Parser<'src> {
     /// Parse a single binary segment pattern: `Value[:Size][/TypeSpecifiers]`
     fn parse_bin_segment_pattern(&mut self) -> Result<BinSegment<Pattern>, ParseError> {
         let start = self.current_span();
+        // OTP's grammar takes one sign before a segment's value.
+        if self.sign_at(self.pos).is_some() && self.sign_at(self.pos + 1).is_some() {
+            let sign = self.pos;
+            self.advance();
+            return Err(self.unsigned_pattern_error(sign, self.current_description()));
+        }
         let value = self.parse_pattern_primary()?;
         let size = if self.eat(&Token::Colon) {
             Some(Box::new(self.parse_primary()?))
@@ -4637,6 +4673,61 @@ fn unary_plus_expr(operand: Expr, span: OperationSpan) -> Expr {
         Expr::BigInteger(value, _) => Expr::BigInteger(value, span.expression),
         Expr::Float(value, _) => Expr::Float(value, span.expression),
         other => Expr::UnaryOp(UnaryOp::Pos, Box::new(other), span),
+    }
+}
+
+/// Apply a sign to a numeric pattern; any other pattern gives `None`.
+fn signed_pattern(op: UnaryOp, operand: Pattern, span: Span, anchor: Span) -> Option<Pattern> {
+    let negative = op == UnaryOp::Neg;
+    Some(match operand {
+        Pattern::Char(mut literal, _) => {
+            literal.signs.push((op, anchor));
+            Pattern::Char(literal, span)
+        }
+        Pattern::Integer(n, _) if negative => match n.checked_neg() {
+            Some(n) => Pattern::Integer(n, span),
+            None => Pattern::BigInteger(n.unsigned_abs().to_string(), span),
+        },
+        Pattern::BigInteger(value, _) if negative => {
+            let value = match value.strip_prefix('-') {
+                Some(value) => value.to_owned(),
+                None => format!("-{value}"),
+            };
+            match value.parse() {
+                Ok(n) => Pattern::Integer(n, span),
+                Err(_) => Pattern::BigInteger(value, span),
+            }
+        }
+        Pattern::Float(f, _) => Pattern::Float(if negative { -f } else { f }, span),
+        Pattern::Arithmetic(arithmetic) => {
+            let ArithmeticPattern {
+                folded, expression, ..
+            } = Arc::unwrap_or_clone(arithmetic);
+            Pattern::Arithmetic(Arc::new(ArithmeticPattern {
+                folded: signed_pattern(op, folded, span, anchor)?,
+                expression: Expr::UnaryOp(
+                    op,
+                    Box::new(expression),
+                    OperationSpan {
+                        expression: span,
+                        anchor,
+                    },
+                ),
+                first: anchor,
+            }))
+        }
+        Pattern::Integer(n, _) => Pattern::Integer(n, span),
+        Pattern::BigInteger(value, _) => Pattern::BigInteger(value, span),
+        _ => return None,
+    })
+}
+
+fn complex_pattern_error(span: Span) -> ParseError {
+    ParseError::UnexpectedToken {
+        expected: "pattern".into(),
+        found: "complex expression".into(),
+        span,
+        hint: None,
     }
 }
 

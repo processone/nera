@@ -67,3 +67,19 @@ fn negated_negative_big_integer_remains_parseable_and_idempotent() {
         check_negated_literal(expression);
     }
 }
+
+// A signed number in a pattern prints as written, so its span has to reach
+// the closing parenthesis in clause heads and in match patterns alike.
+#[test]
+fn signed_number_patterns_keep_their_spelling() {
+    let source = "-module(negative_literals).\n-export([f/1]).\nf( -(2) )->ok;\nf( - -1 )->ok;\nf(X)->-(-(3))=X,{- -4,<<-(5):8>>}=X.\n";
+    let formatted = format_source(source, &FormatConfig::default()).unwrap();
+    for written in [
+        "\nf(-(2)) -> ",
+        "\nf(- -1) -> ",
+        " -(-(3)) = X",
+        " {- -4, <<-(5):8>>} = X",
+    ] {
+        assert!(formatted.contains(written), "{written}: {formatted}");
+    }
+}
