@@ -46,7 +46,7 @@ a dependency, or using the editor tools does not establish runtime compatibility
 | **Cowlib cookie/date upstream suites** (same pin) | **Not working yet** (full upstream scope) | 2026-10-12; macOS arm64; OTP 29.0.5; main `bff545c`, integration candidate `c40c17d` | Historical main `bff545c`: BEAM cookie 54/54, date 7/7, PropEr 1,000 trials; all 61 native cases blocked by missing Cowlib support. Integration candidate (since merged into main): native cookie 53/54 (one unchanged assertion fails on attribute ordering), date 7/7; original assertions via external adapter, not native EUnit. PropEr remains BEAM-only. Candidate corpus passes cookie 34/34, date 26/26, qs 29/29. [Main and integration evidence](tests/integration/cowlib/README.md#main-integration-and-cookiedate-upstream-suites--2026-10-12). |
 | **PropEr 1.5.0** (`5640d0715d4b346676267504d8e84398e2a29f75`) | **Tested — scoped pass** (native generation/shrinking probe) | 2026-10-15; main `4e14b65` plus `lists:sublist/2`; macOS arm64; build/reference OTP 29; pinned OTP 27.3 `rand` and `ordsets` | Real native generators/shrinkers: three seeds repeated twice, **600 composite trials**, **18 failing/shrinking quickchecks**, **36 counterexample/boundary replays** per engine. Complete generated/shrink traces match BEAM; integer/list/binary minima are 10, `[0,0,0]`, `<<0,0,0>>`. `lists:sublist/2` regression passes on both engines. Explicit BEAM build-time preparation and external dependencies were required; since 2026-12-08 the original sources build natively without preparation ([generated-function probe evidence](tests/integration/proper/native-transforms-evidence.json)), and this generation probe was not rerun that way. No full PropEr, native Cowlib property-suite or other-platform claim; OTP 28/29 `rand` still needs zipped generators. [Reproduction and limits](tests/integration/proper/README.md), [generation evidence](tests/integration/proper/generation-evidence.json), [initial bootstrap](tests/integration/proper/bootstrap-evidence.json). |
 | **PropEr 1.5.0 — Erlang types in native properties** (`5640d0715d4b346676267504d8e84398e2a29f75`) | **Tested — scoped pass** | Linux x86-64; Rust 1.100.0; OTP 27.3.4.6 | From pristine sources, both engines agree on the message, macro and opaque-constructor properties and the deliberately false control. The native run reports `missing_constructor_specs` for an exported opaque with missing or incomplete constructor metadata instead of testing with a different generator. [Recorded verdicts](tests/integration/proper/native-type-results.md#proper-typed-message-run), [type syntax coverage and reproduction](tests/integration/proper/README.md#erlang-types-in-native-properties). |
-| **Erlang library corpus — OTP coverage** (41 libraries at pinned commits) | **Not working yet** (static coverage only; 382 of 1,432 probed OTP calls missing) | 2027-01-01; development build that accepts record wildcards in constructions that name every field; macOS arm64; OTP 29 | Thirteen libraries resolve fully, and none stops before the call check. Ejabberd reaches its call check with 172 missing calls; fast_xml reaches unresolved generator tooling calls. [Current measurement](#otp-coverage--2027-01-01); [2026-12-31 measurement](#otp-coverage--2026-12-31); [2026-12-27 baseline](#otp-coverage--2026-12-27). |
+| **Erlang library corpus — OTP coverage** (41 libraries at pinned commits) | **Not working yet** (static coverage only; 349 of 1,432 probed OTP calls missing) | 2027-01-02; release build of main `3adc57f9`; macOS arm64; OTP 29 | Fourteen libraries resolve fully, and none stops before the call check. Ejabberd reaches its call check with 158 missing calls, in tiers T, X and Y; fast_xml reaches unresolved generator tooling calls. [Current measurement](#otp-coverage--2027-01-02); [2027-01-01 measurement](#otp-coverage--2027-01-01); [2026-12-31 measurement](#otp-coverage--2026-12-31); [2026-12-27 baseline](#otp-coverage--2026-12-27). |
 | **Cowboy 2.23.0** (`58363252df392d3b24fd680c01fd2994828a599f`) | **Tested — scoped pass** (plain-HTTP and HTTPS hello) | 2026-12-29; main `9c806f0d`; macOS 27 arm64; Rust 1.100.0; OTP 29.1.3 | Pinned Cowboy, Ranch and Cowlib build with deferred undefined calls; none of them is in `ssl`. Native Nera and BEAM both pass the hello, keep-alive, 404, concurrent-client and listener-stop checks on a plain-HTTP and an HTTPS listener at once, with TLS 1.2 and TLS 1.3 requests. HTTP/2, client certificates, production TLS, full upstream suites and other platforms remain unverified. [Pins, commands and scope](#cowboy-plain-http-and-https-hello--2026-12-29). |
 | **Poolboy 1.5.2** (`29be47db8c2be38b18c908e43a80ebb7b9b6116b`) | **Tested — scoped pass** | 2026-12-14; macOS arm64; Rust 1.100.0; OTP 29.1.3 | The same pinned dependency and lifecycle fixture pass natively and on OTP. Covers checkout/checkin, capacity, overflow retirement, borrower exit, worker replacement and monitored shutdown. [Original errors, commands and limits](#poolboy-152-worker-lifecycle). |
 | **OneCached** (upstream revision not pinned in the restart baseline) | **Historical — needs revalidation** | Historical performance runs; not revalidated in the 2026-10-10 restart baseline | Native execution and benchmarking are described in the [performance record](docs/ONECACHED_PERFORMANCE_PLAN.md). The [restart assessment](docs/PROJECT_STATUS.md) requires pinned sources, dependencies and reproducible build/start/stop commands; external-module tests remain skipped there. These results are not a current release gate. |
@@ -1337,6 +1337,44 @@ comparison (`python3 scripts/test-cowlib-demo.py`) still reports its two
 known byte-order differences: `cookie.setcookie` and
 `http.merge_pseudo_headers`. All other lines match.
 
+## OTP coverage — 2027-01-02
+
+A release build of main `3adc57f9` was measured on macOS arm64 with OTP 29
+using `scripts/otp_coverage.py` and the pinned corpus. This run includes the
+SQL and fast_xml parse transforms and the record wildcard fix. The static
+check scanned 41 libraries without parse errors: 349 of 1,432 probed OTP
+functions were missing, 14 libraries resolved fully, and none stopped before
+the call check. The 2027-01-01 run reported 382 missing and 13 libraries
+resolved; this run's code is main `3adc57f9`, and this measurement changed no
+code, so the difference is not explained here.
+
+| Tier | Missing functions, 2026-12-27 | Now | Libraries needing it now |
+| --- | ---: | ---: | ---: |
+| A stdlib data | 0 | 0 | 0 |
+| B core BIFs and runtime | 26 | 0 | 0 |
+| C behaviours and logger | 6 | 0 | 0 |
+| D files and sockets | 0 | 0 | 0 |
+| E1 crypto | 21 | 0 | 0 |
+| E2 public_key | 30 | 0 | 0 |
+| E3 ssl | 30 | 0 | 0 |
+| F NIF loading | 1 | 1 | 6 |
+| T tooling | 147 | 207 | 17 |
+| X distribution | 28 | 27 | 8 |
+| Y other OTP apps | 115 | 114 | 6 |
+
+The 2026-12-27 column is the last per-tier table on record; the 2026-12-31 and
+2027-01-01 runs did not restate tiers. Tier T grew because the fast_xml
+generator (`fxml_gen.erl`) is now checked rather than excluded, so its tooling
+calls are counted. Tier T has missing calls in 17 libraries.
+
+Ejabberd reaches its call check and has 158 missing calls, in tiers T, X and Y.
+Tier B has none now. Nera's `ejabberd_sql_pt` transform is applied, and the
+check no longer stops at `sql__mark_/1`. Fast_xml has 91 missing functions in
+tiers F and T, including generator tooling such as `beam_lib` and
+`erl_syntax`. Its transform module `fxml_gen_pt.erl` stays excluded; the
+parse transform itself is implemented by Nera. Static resolution is not a
+claim that either library runs.
+
 ## OTP coverage — 2027-01-01
 
 A release build that accepts a record wildcard in a construction that names
@@ -1432,9 +1470,10 @@ What changed since NERA-730:
   first. It has 19 missing calls.
 - OpenTelemetry resolves its own apps with their own include folders. It has 7
   missing calls, in tiers B and Y.
-- ejabberd no longer stops on `ALL_DEFS`. It now stops on `sql__mark_/1`, which
-  the `ejabberd_sql_pt` parse transform would generate. Nera does not run that
-  transform yet, so ejabberd's 186 missing calls are not complete until it does.
+- ejabberd no longer stops on `ALL_DEFS`. It then stopped on `sql__mark_/1`,
+  which the `ejabberd_sql_pt` parse transform generates. At this measurement
+  Nera did not run that transform, so ejabberd's 186 missing calls were not
+  complete; Nera has run it since 2026-12-31 (see that section).
 - fast_xml's generator modules are excluded, and its check runs with 6 missing
   calls.
 
@@ -1478,8 +1517,8 @@ Libraries fully resolved once each tier and the ones before it are done:
 
 | Library | Module | Reason |
 | --- | --- | --- |
-| processone_fast_xml | src/fxml_gen.erl | build-time code generator; it uses the fxml_gen_pt parse transform, which nera does not run (tier T) |
-| processone_fast_xml | src/fxml_gen_pt.erl | parse transform of the build-time generator; nera does not run parse transforms (tier T) |
+| processone_fast_xml | src/fxml_gen.erl | build-time code generator; it uses the fxml_gen_pt parse transform, which nera did not run at this measurement (tier T). Since 2026-12-31 it is checked, not excluded (see that section) |
+| processone_fast_xml | src/fxml_gen_pt.erl | parse transform of the build-time generator; nera did not run it at this measurement (tier T). It stays excluded since 2026-12-31 |
 
 ### Libraries
 
